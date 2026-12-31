@@ -10,10 +10,12 @@
 
 Blue Bloom 是一款菜单栏 app，用耳机支持的最好编码把 Mac 的声音推到蓝牙耳机：**LDAC、LHDC V5、aptX HD、aptX、AAC 或 SBC**。macOS 自己只会用 AAC 或 SBC。
 
+本仓库是 [bluebloom-app/bluebloom](https://github.com/bluebloom-app/bluebloom) 的 fork，加入了仿照 macOS 中 AirPods“声音”菜单设计的菜单，以及 Sony WH-1000XM6 和 WF-1000XM5 的内置控制。
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/panel-dark.png">
-    <img src="docs/images/panel-light.png" width="348" alt="Blue Bloom 菜单栏面板，正以 96 kHz / 24 位 LDAC 推流">
+    <img src="docs/images/panel-light.png" width="348" alt="连接 WH-1000XM6 时的 Blue Bloom 菜单：音量、输出、聆听模式和 Speak-to-Chat">
   </picture>
 </p>
 
@@ -21,6 +23,9 @@ Blue Bloom 是一款菜单栏 app，用耳机支持的最好编码把 Mac 的声
 
 ## 功能
 
+- **原生风格的“声音”菜单**：音量、输出和耳机控制都在一处，在 macOS 26 及更高版本上使用 Liquid Glass。编码和码率在右上角切换。
+- **Sony 耳机控制**：聆听模式、环境声级别、人声聚焦、Speak-to-Chat、均衡器、DSEE、自动关机和电量；WH-1000XM6 另有背景音乐和影院模式，WF-1000XM5 另有自适应音量。这些控制以插件形式内置，连接匹配的耳机时自动启用。已在 WH-1000XM6 上测试，尚未在 WF-1000XM5 上测试。
+- **Prioritize Sound Quality**（音质优先，在“更多”里）：Sony 耳机设为稳定连接优先时不会提供 LDAC。打开此项即可切换，随后 Blue Bloom 会重新读取耳机支持的编码。
 - **更好的编码**：LDAC 最高 96 kHz / 24 位（330、660 或 990 kbps），LHDC V5 最高 96 kHz / 24 位（256 到 1000 kbps，实验性），aptX HD（24 位），aptX，最高 320 kbps 的 AAC，以及包括 SBC XQ（双声道，约 500 kbps）在内的 SBC。
 - **自适应码率**：蓝牙链路拥堵时，LDAC、LHDC V5、SBC、AAC 自动降码率，链路好转后再升回来。
 - **Wi-Fi 共存与抗干扰**：自动识别 2.4 GHz Wi-Fi 并调整单包大小与恢复节奏；在**设置 › 高级 › Wi-Fi 干扰**里还提供可选的**推流时暂停隔空投送和隔空播放**开关，用于避免共用 Wi-Fi 与蓝牙射频的 Mac 因 AWDL 及 Wi-Fi Aware（`nan0`）发现突发造成的断音。
@@ -49,48 +54,35 @@ Blue Bloom 是一款菜单栏 app，用耳机支持的最好编码把 Mac 的声
 
 - 默认不切入麦克风模式；若在**设置 › 音频 › 播放**开启了**通话时使用耳机**，检测到麦克风使用时会自动将耳机交回 macOS（切换有几秒延迟），结束后约 5 秒再切回。
 - macOS 会用同一副蓝牙射频扫描附近设备（离开一会儿回到 Mac 时约 15 秒，以及打开“声音”菜单或控制中心时）；共用 Wi-Fi 与蓝牙射频的 Mac 在 AWDL（隔空投送/隔空播放）或 Wi-Fi Aware（`nan0`）发现期间也可能短时抢占蓝牙空口。固定码率（尤其是最高档）下这时容易断音；开启**自适应**会在扫描期间自动降档，开启**设置 › 高级 › Wi-Fi 干扰 › 推流时暂停隔空投送和隔空播放**可避免播放期间的 AWDL 与 Wi-Fi Aware（`nan0`）突发干扰。
-- LHDC V5 是实验性的：编码器的输出与 Android 里的编码器完全一致，也经过独立的 LHDC V5 解码器验证，在已试过的真实耳机上能正常播放，但不同品牌、型号的固件表现不一（标准档位之间的码率尤其如此）；如果用不了，在**设置 › 编码**里关掉它。有 LHDC V5 耳机的朋友提交一份 **Headphones report** 会很有帮助，能用不能用都欢迎。更早的 LHDC 版本（3.0、4.0）不支持。
+- LHDC V5 是实验性的：编码器的输出与 Android 里的编码器完全一致，也经过独立的 LHDC V5 解码器验证，在已试过的真实耳机上能正常播放，但不同品牌、型号的固件表现不一（标准档位之间的码率尤其如此）；如果用不了，在**设置 › 编码**里关掉它。有 LHDC V5 耳机的朋友向原项目提交一份 **Headphones report** 会很有帮助，能用不能用都欢迎。更早的 LHDC 版本（3.0、4.0）不支持。
 - Blue Bloom 依赖 macOS 私有接口，系统更新可能让它失效。遇到这种情况，关掉或退出 Blue Bloom 即可。
 
 ## 安装
 
-### 下载
-
-1. 从 [Releases](https://github.com/bluebloom-app/bluebloom/releases) 下载 `BlueBloom-<版本>.dmg`，打开后把 Blue Bloom 拖进「应用程序」。
-2. 打开 Blue Bloom。它还没有用 Apple 开发者 ID 签名，第一次打开会被 macOS 拦下：到**系统设置 › 隐私与安全性**里点**仍要打开**。
-3. 允许访问蓝牙，阅读首次说明，按提示安装 Blue Bloom 音频设备，需要输入一次管理员密码。
-
-由于还没有开发者 ID 签名，每次更新后 macOS 都会重新询问蓝牙权限。如果开启了**将耳机按键用作媒体键**，更新后可能还需要在**辅助功能**中重新授权。
-
-### 从源码构建
-
-你需要 Xcode 26 或更高版本，以及 [Bazelisk](https://github.com/bazelbuild/bazelisk)（`brew install bazelisk`）。
+这个 fork 还没有提供下载，请从源码构建。你需要 Xcode 26 或更高版本，以及 [Bazelisk](https://github.com/bazelbuild/bazelisk)（`brew install bazelisk`）。
 
 ```sh
-git clone https://github.com/bluebloom-app/bluebloom.git
+git clone https://github.com/unrealJune/bluebloom.git
 cd bluebloom
 tools/install-app.sh
 ```
 
-`install-app.sh` 会构建 app、安装到 `/Applications`（替换已有的那份）并打开。
+`install-app.sh` 会构建 app、安装到 `/Applications`（替换已有的那份）并打开。首次打开时，允许访问蓝牙，阅读首次说明，按提示安装 Blue Bloom 音频设备，需要输入一次管理员密码。
+
+由于没有开发者 ID 签名，每次重新构建后 macOS 可能会重新询问蓝牙权限。如果开启了**将耳机按键用作媒体键**，可能还需要在**辅助功能**中重新授权。
 
 ## 使用
 
-- 点菜单栏的 Blue Bloom 图标：打开或关闭、选择耳机，在推流卡片里切换编码或音质。
+- 点菜单栏的 Blue Bloom 图标：打开或关闭、选择耳机，点右上角的编码名称切换编码或音质。其他耳机、配对和退出在**输出**旁的 **…** 菜单里。
 - 选择耳机或点**连接**时，Blue Bloom 才会去连接；耳机自己连上 Mac 时（比如开机后）也会接管。它不会自行连接或重试。
 - **设置**里有通用、编码、音频、设备、插件、高级、关于几页。
 - 想彻底移除，用**设置 › 高级 › 卸载 Blue Bloom…**：删除音频设备、AWDL 辅助程序（如已安装）、登录项、设置和日志，再把 app 移到废纸篓。
 
 ## 报告问题
 
-开发者手上没有大多数耳机，能不能修好全靠日志。
+能不能修好全靠日志。出问题后尽快打开**设置 › 高级 › 导出诊断信息…**，它会在桌面保存 `BlueBloom-Diagnostics-<日期>.zip`，里面有 Blue Bloom 的日志和最近两小时的 macOS 蓝牙日志。蓝牙地址已打码，设备名称会保留。
 
-1. 出问题后尽快打开**设置 › 高级 › 导出诊断信息…**，它会在桌面保存 `BlueBloom-Diagnostics-<日期>.zip`，里面有 Blue Bloom 的日志和最近两小时的 macOS 蓝牙日志。蓝牙地址已打码，设备名称会保留。
-2. 用 **Bug report** 表单[提交 issue](https://github.com/bluebloom-app/bluebloom/issues/new/choose)，附上这个 zip；表单里还要贴上**复制诊断信息**得到的摘要。
-
-非常欢迎报告还没测过的耳机：**Headphones report** 表单用来收集 Blue Bloom 在你的耳机上的表现，好坏都可以。可以用中文写。
-
-Blue Bloom 为业余时间维护的开源项目，Issue 回复与 PR 审阅随缘进行，可能需要数周时间。
+请不要把这个 fork 的菜单或 Sony 控制的问题报告给原项目。如果原版 Blue Bloom 也有同样的问题，请[在原项目提交 issue](https://github.com/bluebloom-app/bluebloom/issues/new/choose)。
 
 ## 开发
 
@@ -117,6 +109,6 @@ bazel-bin/CLI/bluebloom codectest            # 不用耳机，用每种编码编
 
 ## 许可证
 
-Blue Bloom 以 [MIT 许可证](LICENSE)发布。其中包含的第三方代码各有自己的许可证（Apache 2.0、BSD 3-Clause 和 LGPL 2.1），详见 [`third_party/README.md`](third_party/README.md)。app 的**设置 › 关于**里有完整声明。
+Blue Bloom 以 [MIT 许可证](LICENSE)发布。Sony 耳机控制参考了 [SonyHub](https://github.com/gst537/SonyHub)（MIT）的协议实现。其中包含的第三方代码各有自己的许可证（Apache 2.0、BSD 3-Clause 和 LGPL 2.1），详见 [`third_party/README.md`](third_party/README.md)。app 的**设置 › 关于**里有完整声明。
 
 LDAC 是 Sony Corporation 的商标。LHDC 是 Savitech Corporation 的商标。aptX 是 Qualcomm Technologies, Inc. 的商标。Bluetooth 是 Bluetooth SIG, Inc. 的注册商标。其他名称归各自所有者。Blue Bloom 与上述公司没有关联，也未获其认可或认证，按原样提供，不做任何担保。

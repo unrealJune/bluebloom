@@ -10,15 +10,20 @@
 
 Blue Bloom is a menu bar app that streams your Mac's audio to Bluetooth headphones with the best codec they support: **LDAC, LHDC V5, aptX HD, aptX, AAC or SBC**. On its own, macOS only uses AAC or SBC.
 
+This is a fork of [bluebloom-app/bluebloom](https://github.com/bluebloom-app/bluebloom). It adds a menu modeled on the macOS Sound menu for AirPods, and built-in controls for the Sony WH-1000XM6 and WF-1000XM5.
+
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/images/panel-dark.png">
-    <img src="docs/images/panel-light.png" width="348" alt="The Blue Bloom menu bar panel streaming LDAC at 96 kHz / 24-bit">
+    <img src="docs/images/panel-light.png" width="348" alt="The Blue Bloom menu with a WH-1000XM6: volume, outputs, listening mode and Speak-to-Chat">
   </picture>
 </p>
 
 ## Features
 
+- **Native Sound menu**: volume, outputs and your headphones' controls in one place, with Liquid Glass on macOS 26 and later. The codec and bitrate are in the top right corner.
+- **Sony controls**: listening mode, ambient level, Focus on Voice, Speak-to-Chat, equalizer, DSEE, auto power-off and battery, plus Background Music and Cinema on the WH-1000XM6 and Adaptive Volume on the WF-1000XM5. They come as plugins that switch on by themselves for matching headphones. Tested on a WH-1000XM6; not yet on a WF-1000XM5.
+- **Prioritize Sound Quality** (under **More**): Sony headphones set to prefer a stable connection don't offer LDAC. This switches them over, and Blue Bloom then reads their codecs again.
 - **Better codecs**: LDAC up to 96 kHz / 24-bit (330, 660 or 990 kbps), LHDC V5 up to 96 kHz / 24-bit (256 to 1000 kbps, experimental), aptX HD (24-bit), aptX, AAC up to 320 kbps, and SBC including SBC XQ (dual channel, about 500 kbps).
 - **Adaptive bitrate**: when the Bluetooth link gets congested, LDAC, LHDC V5, SBC and AAC step down and come back up once it clears.
 - **Wi-Fi coexistence**: detects 2.4 GHz Wi-Fi and adapts packet size and bitrate recovery automatically, plus an optional **Pause AirDrop and AirPlay while streaming** toggle in **Settings › Advanced › Wi-Fi Interference** to prevent AWDL and Wi-Fi Aware (`nan0`) dropouts on Macs with shared Wi-Fi and Bluetooth radios.
@@ -47,48 +52,35 @@ Blue Bloom is a menu bar app that streams your Mac's audio to Bluetooth headphon
 
 - By default, Blue Bloom keeps the headphones in playback mode and does not switch them to their microphone. If you enable **Use the headphones for calls** (**Settings › Audio › Playback**), Blue Bloom hands the headphones back to macOS when an app uses a microphone (switching takes a few seconds) and takes them back about 5 seconds after it finishes.
 - macOS uses the same Bluetooth radio to scan for nearby devices (for about 15 seconds when you come back to the Mac after a pause, and when the Sound menu or Control Center opens), and Macs with shared Wi-Fi and Bluetooth radios can also pause Bluetooth briefly during AWDL (AirDrop/AirPlay) or Wi-Fi Aware (`nan0`) discovery. At a fixed bitrate, especially the highest one, the sound can drop out then; Adaptive steps down while a scan lasts, and enabling **Settings › Advanced › Wi-Fi Interference › Pause AirDrop and AirPlay while streaming** prevents AWDL and Wi-Fi Aware (`nan0`) bursts while audio is playing.
-- LHDC V5 is experimental. Its encoder produces exactly the same output as the one in Android, an independent LHDC V5 decoder accepts its streams, and it plays on the real headphones tried so far, but firmware differs between brands and models (especially with the bitrates between the standard tiers); if it doesn't work, turn it off in **Settings › Codecs**. A **Headphones report** from anyone with LHDC V5 headphones helps a lot, whether it works or not. Earlier LHDC versions (3.0, 4.0) aren't supported.
+- LHDC V5 is experimental. Its encoder produces exactly the same output as the one in Android, an independent LHDC V5 decoder accepts its streams, and it plays on the real headphones tried so far, but firmware differs between brands and models (especially with the bitrates between the standard tiers); if it doesn't work, turn it off in **Settings › Codecs**. A **Headphones report** to the original project from anyone with LHDC V5 headphones helps a lot, whether it works or not. Earlier LHDC versions (3.0, 4.0) aren't supported.
 - Blue Bloom relies on private macOS interfaces, so a macOS update can break it. If that happens, turn Blue Bloom off or quit it.
 
 ## Install
 
-### Download
-
-1. Download `BlueBloom-<version>.dmg` from [Releases](https://github.com/bluebloom-app/bluebloom/releases), open it and drag Blue Bloom to Applications.
-2. Open Blue Bloom. It isn't signed with an Apple Developer ID yet, so macOS blocks it the first time: go to **System Settings › Privacy & Security** and click **Open Anyway**.
-3. Allow Bluetooth access, read the first-run notice, and install the Blue Bloom audio device when asked. This needs an administrator password once.
-
-After each update macOS asks for Bluetooth access again, because the app isn't signed with a Developer ID yet. If **Headphone buttons as media keys** is enabled, you may also need to re-grant **Accessibility** permission after updating.
-
-### Build from source
-
-You need Xcode 26 or later and [Bazelisk](https://github.com/bazelbuild/bazelisk) (`brew install bazelisk`).
+This fork has no downloads yet, so build it from source. You need Xcode 26 or later and [Bazelisk](https://github.com/bazelbuild/bazelisk) (`brew install bazelisk`).
 
 ```sh
-git clone https://github.com/bluebloom-app/bluebloom.git
+git clone https://github.com/unrealJune/bluebloom.git
 cd bluebloom
 tools/install-app.sh
 ```
 
-`install-app.sh` builds the app, installs it to `/Applications` (replacing any copy there) and opens it.
+`install-app.sh` builds the app, installs it to `/Applications` (replacing any copy there) and opens it. On first launch, allow Bluetooth access, read the first-run notice, and install the Blue Bloom audio device when asked. This needs an administrator password once.
+
+After each rebuild macOS may ask for Bluetooth access again, because the app isn't signed with a Developer ID. If **Headphone buttons as media keys** is enabled, you may also need to re-grant **Accessibility** permission.
 
 ## Usage
 
-- Click the Blue Bloom icon in the menu bar to turn it on or off, pick headphones, and change the codec or quality from the streaming card.
+- Click the Blue Bloom icon in the menu bar to turn it on or off, pick headphones, and change the codec or quality from the codec name in the top right corner. Other headphones, pairing and **Quit** are in the **…** menu next to **Output**.
 - Blue Bloom connects when you pick the headphones or click **Connect**, and when the headphones connect to the Mac by themselves, for example when you turn them on. It doesn't connect or retry on its own.
 - **Settings** has General, Codecs, Audio, Devices, Plugins, Advanced and About.
 - To remove everything, use **Settings › Advanced › Uninstall Blue Bloom…**. It removes the audio device, the AWDL helper (if installed), the login item, settings and log, then moves the app to the Trash.
 
 ## Reporting problems
 
-The developer doesn't have most headphones, so logs are what make a problem fixable.
+Logs are what make a problem fixable. Right after it happens, open **Settings › Advanced › Export Diagnostics…**. It saves `BlueBloom-Diagnostics-<date>.zip` to your Desktop with Blue Bloom's logs and the last two hours of the macOS Bluetooth log. Bluetooth addresses are masked; device names are included.
 
-1. Right after the problem happens, open **Settings › Advanced › Export Diagnostics…**. It saves `BlueBloom-Diagnostics-<date>.zip` to your Desktop with Blue Bloom's logs and the last two hours of the macOS Bluetooth log. Bluetooth addresses are masked; device names are included.
-2. [Open an issue](https://github.com/bluebloom-app/bluebloom/issues/new/choose) with the **Bug report** form and attach the zip. The form also asks for the summary from **Copy Diagnostics**.
-
-Headphones that haven't been tested yet are very welcome: the **Headphones report** form collects how Blue Bloom works with yours, good or bad. You can write in English or Chinese.
-
-Blue Bloom is maintained in spare time on a best-effort basis; issue replies and PR reviews may take weeks.
+Please don't report problems with this fork's menu or Sony controls to the original project. If the original Blue Bloom has the same problem, [report it there](https://github.com/bluebloom-app/bluebloom/issues/new/choose).
 
 ## Development
 
@@ -115,6 +107,6 @@ UI text is localized with String Catalogs. After changing it, run `zsh tools/i18
 
 ## License
 
-Blue Bloom is released under the [MIT License](LICENSE). It includes third-party code under its own licenses (Apache 2.0, BSD 3-Clause and LGPL 2.1); see [`third_party/README.md`](third_party/README.md). The app shows the full notices in **Settings › About**.
+Blue Bloom is released under the [MIT License](LICENSE). The Sony controls follow the protocol work in [SonyHub](https://github.com/gst537/SonyHub) (MIT). It includes third-party code under its own licenses (Apache 2.0, BSD 3-Clause and LGPL 2.1); see [`third_party/README.md`](third_party/README.md). The app shows the full notices in **Settings › About**.
 
 LDAC is a trademark of Sony Corporation. LHDC is a trademark of Savitech Corporation. aptX is a trademark of Qualcomm Technologies, Inc. Bluetooth is a registered trademark of Bluetooth SIG, Inc. Other names are trademarks of their respective owners. Blue Bloom is not affiliated with, endorsed by or certified by any of them, and is provided as is, without warranty.
