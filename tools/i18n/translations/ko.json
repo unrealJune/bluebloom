@@ -716,5 +716,19 @@
   "VID": "VID",
   "Value could not be decoded from the reply.": "응답에서 값을 디코딩할 수 없습니다.",
   "Value read from the reply does not match any option.": "응답에서 읽은 값이 어떤 옵션과도 일치하지 않습니다.",
-  "Value read from the reply is not in the value map.": "응답에서 읽은 값이 값 매핑 테이블에 없습니다."
+  "Value read from the reply is not in the value map.": "응답에서 읽은 값이 값 매핑 테이블에 없습니다.",
+  "%@ Settings…": "%@ 설정…",
+  "Add Headphones…": "헤드폰 추가…",
+  "Blue Bloom Settings…": "Blue Bloom 설정…",
+  "Collapsed": "접힘",
+  "Expanded": "펼쳐짐",
+  "Hide controls": "제어 항목 가리기",
+  "More": "더 보기",
+  "Mute": "음소거",
+  "Other Headphones": "다른 헤드폰",
+  "Output": "출력",
+  "Show controls": "제어 항목 보기",
+  "Sound": "사운드",
+  "Turn On": "켜기",
+  "Volume": "음량"
 }

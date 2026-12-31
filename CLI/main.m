@@ -128,6 +128,8 @@ static void PrintUsage(void) {
            "  bluebloom send <address|name> channel:hex ... Send bytes to headphones connected to this Mac now, as they are, on an RFCOMM channel\n"
            "                                                (1-30, or spp for the Serial Port service), e.g. spp:5A0006; logs what they answer\n"
            "  bluebloom plugin <file.bbplugin> ...           Check plugin files (docs/plugins.md) and list their commands and controls\n"
+           "  bluebloom read <address|name> <file.bbplugin> [control value]\n"
+           "                                                Read every control of a plugin from headphones connected to this Mac now; with a control and a value, set it first\n"
            "  bluebloom codectest [--mtu bytes]             Without headphones: encode a 5 s test tone with each codec at each sample rate; report packet size, bitrate, encode time\n"
            "Codec options:\n"
            "  --codec codec-ID                                Prefer this codec (falls back by default priority if the headphones do not support it or it is unavailable)\n"
@@ -928,6 +930,59 @@ int main(int argc, const char *argv[]) {
                 }
             }
             return bad ? 1 : 0;
+        }
+        if ([command isEqualToString:@"read"] && arguments.count >= 4) {
+            // Reads every control of a plugin from connected headphones, and writes one when a control and a value follow
+            IOBluetoothDevice *device = FindDevice(arguments[2]);
+            NSString *error = nil;
+            NSData *data = [NSData dataWithContentsOfFile:arguments[3]];
+            HeadsetPlugin *plugin = data ? [HeadsetPlugin pluginFromData:data languages:@[@"en"] appVersion:nil error:&error] : nil;
+            if (!device || !plugin) {
+                fprintf(stderr, "%s\n", !device ? "Device not found" : (error ?: @"cannot read the plugin").UTF8String);
+                return 2;
+            }
+            NSMutableArray<HeadsetCommand *> *queries = [NSMutableArray array];
+            for (HeadsetControl *control in plugin.controls) if (control.queryCommand) [queries addObject:control.queryCommand];
+            [HeadsetCommandSender sendCommands:queries toAddress:device.addressString state:nil
+                              reportCompletion:^(NSDictionary<NSString *, HeadsetCommandReport *> *reports) {
+                int missing = 0;
+                NSMutableDictionary<NSString *, NSData *> *known = [NSMutableDictionary dictionary];
+                for (HeadsetControl *control in plugin.controls) {
+                    if (!control.queryCommand) continue;
+                    HeadsetCommandReport *report = reports[control.queryCommand.identifier];
+                    NSString *problem = report.detail;
+                    id value = report.outcome == HeadsetCommandOutcomeOK ? [control valueFromReply:report.reply error:&problem] : nil;
+                    if (!value) missing++;
+                    else known[control.identifier] = [control bytesForValue:value];
+                    printf("%-18s %-24s %s\n", control.identifier.UTF8String, value ? [control describeValue:value].UTF8String : "-",
+                           (value ? [HeadsetCommand hexFromData:report.reply] : problem ?: @"no report").UTF8String);
+                }
+                // With a control and a value: writes it, with what was read for the controls that go in the same frame, and reads it back
+                HeadsetControl *control = arguments.count >= 6 ? [plugin controlWithIdentifier:arguments[4]] : nil;
+                NSString *problem = nil;
+                HeadsetCommand *write = control ? [control writeCommandForValue:arguments[5] controlBytes:^NSData *(NSString *identifier) { return known[identifier]; }
+                                                                          error:&problem] : nil;
+                if (arguments.count >= 6 && !write) {
+                    fprintf(stderr, "%s\n", (problem ?: @"no such control").UTF8String);
+                    exit(64);
+                }
+                if (!write) {
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 700 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ exit(missing ? 2 : 0); });
+                    return;
+                }
+                NSArray<HeadsetCommand *> *steps = control.queryCommand ? @[write, control.queryCommand] : @[write];
+                [HeadsetCommandSender sendCommands:steps toAddress:device.addressString state:nil
+                                  reportCompletion:^(NSDictionary<NSString *, HeadsetCommandReport *> *after) {
+                    HeadsetCommandReport *written = after[write.identifier], *read = after[control.queryCommand.identifier];
+                    id value = read.reply ? [control valueFromReply:read.reply error:NULL] : nil;
+                    printf("wrote %s: %s; now %s\n", arguments[5].UTF8String, HeadsetCommandOutcomeName(written.outcome).UTF8String,
+                           value ? [control describeValue:value].UTF8String : "?");
+                    BOOL ok = written.outcome == HeadsetCommandOutcomeOK || written.outcome == HeadsetCommandOutcomeSent;
+                    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 700 * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ exit(ok ? 0 : 2); });
+                }];
+            }];
+            CFRunLoopRun();
+            return 0;
         }
         BOOL probe = [command isEqualToString:@"probe"];
         BOOL serve = [command isEqualToString:@"serve"];

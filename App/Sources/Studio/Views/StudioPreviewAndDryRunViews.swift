@@ -86,7 +86,7 @@ struct PluginStudioPreviewView: View {
                 .padding(.horizontal, 12)
                 .padding(.top, 10)
 
-                // Authentic 348 pt Menu Bar surface
+                // Authentic menu bar surface
                 let colorScheme: ColorScheme = preview.appearance == .dark ? .dark : .light
                 VStack(alignment: .leading, spacing: 0) {
                     if let plugin = document.compiledPlugin {
@@ -104,10 +104,9 @@ struct PluginStudioPreviewView: View {
                                 reachable: preview.reachable,
                                 canConnect: preview.canConnect,
                                 startsExpanded: true,
-                                showsHeader: true,
                                 actions: preview.makeActions()
                             )
-                            .padding(12)
+                            .padding(.vertical, 12)
                         } else {
                             VStack(spacing: 6) {
                                 Image(systemName: "slider.horizontal.3")
@@ -138,7 +137,7 @@ struct PluginStudioPreviewView: View {
                         .padding(.vertical, 28)
                     }
                 }
-                .frame(width: 348, alignment: .leading)
+                .frame(width: MenuMetrics.width, alignment: .leading)
                 .background(colorScheme == .dark ? Color(nsColor: .windowBackgroundColor) : Color(nsColor: .windowBackgroundColor))
                 .environment(\.colorScheme, colorScheme)
                 .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))

@@ -716,5 +716,19 @@
   "VID": "VID",
   "Value could not be decoded from the reply.": "No se pudo decodificar el valor de la respuesta.",
   "Value read from the reply does not match any option.": "El valor leído de la respuesta no coincide con ninguna opción.",
-  "Value read from the reply is not in the value map.": "El valor leído de la respuesta no está en el mapa de valores."
+  "Value read from the reply is not in the value map.": "El valor leído de la respuesta no está en el mapa de valores.",
+  "%@ Settings…": "Ajustes de %@…",
+  "Add Headphones…": "Añadir auriculares…",
+  "Blue Bloom Settings…": "Ajustes de Blue Bloom…",
+  "Collapsed": "Contraído",
+  "Expanded": "Expandido",
+  "Hide controls": "Ocultar controles",
+  "More": "Más",
+  "Mute": "Silenciar",
+  "Other Headphones": "Otros auriculares",
+  "Output": "Salida",
+  "Show controls": "Mostrar controles",
+  "Sound": "Sonido",
+  "Turn On": "Activar",
+  "Volume": "Volumen"
 }

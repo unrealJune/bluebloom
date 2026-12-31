@@ -116,14 +116,22 @@ static BOOL WantedServiceUUID(NSString *uuidText, uint8_t wanted[16]) {
     uint8_t wanted[16];
     if (!WantedServiceUUID(uuidText, wanted)) return 0;
     const uint8_t *wantedBytes = wanted;
-    __block uint8_t found = 0;
+    __block uint8_t found = 0, reversed = 0;
     [self eachRFCOMMService:^BOOL(const uint8_t *uuid, size_t length, uint8_t channel) {
         uint8_t full[16];
-        if (!ServiceUUID128(uuid, length, full) || memcmp(full, wantedBytes, 16) != 0) return YES;
-        found = channel;
-        return NO;
+        if (!ServiceUUID128(uuid, length, full)) return YES;
+        if (memcmp(full, wantedBytes, 16) == 0) {
+            found = channel;
+            return NO;
+        }
+        // Some headphones' own 128-bit services are listed with the first four bytes the other way round (seen with the Sony
+        // WH-1000XM6 on macOS 27: 956C7B26-… as 267B6C95-…, and Google Fast Pair's DF21FE2C-… as 2CFE21DF-…). Never for the
+        // Bluetooth SIG's services, so that no other spelling of one of those finds it
+        if (!reversed && !ServiceUUID16(full, 16) && full[0] == wantedBytes[3] && full[1] == wantedBytes[2] && full[2] == wantedBytes[1] &&
+            full[3] == wantedBytes[0] && memcmp(full + 4, wantedBytes + 4, 12) == 0) reversed = channel;
+        return YES;
     }];
-    return found;
+    return found ?: reversed;
 }
 
 - (NSString *)rfcommServicesDescription {

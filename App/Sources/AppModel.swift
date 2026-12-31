@@ -300,9 +300,49 @@ final class AppModel {
     var isConnected: Bool { (status == .streaming || status == .idle) && callHandover == nil }
 
     // Battery: for the current headphones the value received by Blue Bloom's HFP gateway wins, otherwise the one recorded by the system (bluetoothd), matching Control Center
+    // A plugin's reading (per earbud, with the case) says most
     func battery(for device: BluetoothDevice) -> BatteryLevels? {
+        if device.address == settings.activeDevice, let levels = pluginBattery { return levels }
         if device.address == settings.activeDevice, let levels = BatteryLevels.single(battery) { return levels }
         return device.battery
+    }
+
+    // From controls that provide "battery.main", "battery.left", "battery.right", "battery.case"
+    private var pluginBattery: BatteryLevels? {
+        guard controlsAvailable, !controlStates.isEmpty else { return nil }
+        var levels = BatteryLevels()
+        for control in activeControls where Self.isBattery(control) {
+            guard let state = controlStates[control.key], state.known != .unknown, let value = (state.value as? NSNumber)?.intValue else { continue }
+            switch control.provides {
+            case "battery.main": levels.main = value
+            case "battery.left": levels.left = value
+            case "battery.right": levels.right = value
+            default: levels.caseLevel = value
+            }
+        }
+        return levels.isEmpty ? nil : levels
+    }
+
+    static func isBattery(_ control: HeadsetControl) -> Bool {
+        ["battery.main", "battery.left", "battery.right", "battery.case"].contains(control.provides)
+    }
+
+    // The controls the menu shows as such
+    var menuControls: [HeadsetControl] { activeControls.filter { !Self.isBattery($0) } }
+
+    // Anything of the plugins is shown under the current headphones (HeadsetPluginControlsSection)
+    var menuShowsPlugins: Bool {
+        if !menuControls.isEmpty || !visibleHealthEvents.isEmpty { return true }
+        guard let address = settings.activeDevice, isConnected || status == .system else { return false }
+        return !commandButtons(for: address).isEmpty
+    }
+
+    // The menu opened: settings may have changed on the headphones or a phone meanwhile
+    func menuOpened() {
+        refreshOutputs()
+        guard !Snapshot.isActive, controlsAvailable, Date().timeIntervalSince(lastControlRefresh) > 10 else { return }
+        lastControlRefresh = Date()
+        activeController?.controlChannel.refreshAllQueryableControls()
     }
 
     var activeBattery: BatteryLevels? { activeDevice.flatMap(battery(for:)) }
@@ -796,13 +836,102 @@ final class AppModel {
                 lastWiFiSummary = summary
             }
         }
+        refreshOutputs()
         devices.refresh()
+        switchOnBundledPlugins()
         // The device appeared (just launched, or coreaudiod restarted): start what was waiting for it
         if !wasReady, virtualDeviceReady, !installingDriver, !uninstalling, controller == nil {
             BBLogMessage("Virtual device is available")
             if autoConnect { BBLogMessage("Auto-connect (test harness): connecting without waiting for the headphones") }
             startController(connect: autoConnect)
         }
+    }
+
+    // The controls that come with Blue Bloom for these headphones, switched on the first time the headphones are seen
+    private func switchOnBundledPlugins() {
+        for device in devices.devices {
+            for id in plugins.takeBundledOffers(address: device.address, name: device.name) { setPlugin(id, enabled: true, for: device.address) }
+        }
+    }
+
+    // MARK: Volume and outputs (the menu)
+
+    // Outputs besides the headphones Blue Bloom lists itself
+    private(set) var outputs: [SoundOutput] = []
+    private(set) var outputUID: String?
+    // Of the current output, 0…1; nil when it has no volume of its own
+    private(set) var outputVolume: Double?
+    private(set) var outputMuted = false
+
+    func refreshOutputs() {
+        guard !Snapshot.isActive else { return }
+        let listed = AudioOutput.outputs(besides: devices.devices.map(\.address))
+        if listed != outputs { outputs = listed }
+        refreshVolume()
+    }
+
+    func refreshVolume() {
+        guard !Snapshot.isActive else { return }
+        let current = AudioOutput.defaultOutput
+        let uid = current.flatMap(AudioOutput.uid(of:))
+        if uid != outputUID { outputUID = uid }
+        let volume = current.flatMap(AudioOutput.volume(of:))
+        if volume != outputVolume { outputVolume = volume }
+        let muted = current.map(AudioOutput.isMuted) ?? false
+        if muted != outputMuted { outputMuted = muted }
+    }
+
+    func setOutputVolume(_ volume: Double) {
+        outputVolume = volume
+        outputMuted = false
+        guard !Snapshot.isActive, let current = AudioOutput.defaultOutput else { return }
+        AudioOutput.setVolume(volume, of: current)
+    }
+
+    func toggleOutputMute() {
+        outputMuted.toggle()
+        guard !Snapshot.isActive, let current = AudioOutput.defaultOutput else { return }
+        AudioOutput.setMuted(outputMuted, of: current)
+        refreshVolume()
+    }
+
+    func chooseOutput(_ output: SoundOutput) {
+        if Snapshot.isActive {
+            outputUID = output.id
+            blueBloomIsOutput = false
+            return
+        }
+        guard let device = AudioOutput.device(uid: output.id) else { return refreshOutputs() }
+        AudioOutput.setDefaultOutput(device)
+        refreshSystemState()
+    }
+
+    // Whether sound goes to these headphones: through Blue Bloom, or through macOS's own device for them
+    func isOutput(_ device: BluetoothDevice) -> Bool {
+        if blueBloomIsOutput { return settings.enabled && device.address == settings.activeDevice }
+        return outputUID.map { AudioOutput.isDevice(uid: $0, of: device.address) } ?? false
+    }
+
+    // A click on headphones in the menu: sound goes to them, connecting them first when needed
+    func chooseHeadphones(_ device: BluetoothDevice) {
+        if settings.enabled, device.address == settings.activeDevice, !canConnect {
+            if isConnected {
+                useBlueBloomOutput()
+                return
+            }
+            if status == .system, !Snapshot.isActive, let output = AudioOutput.headphonesDevice(address: device.address, input: false) {
+                AudioOutput.setDefaultOutput(output)
+                refreshSystemState()
+                return
+            }
+        }
+        activate(device)
+    }
+
+    func loadPreview(outputs: [SoundOutput], outputUID: String?, volume: Double) {
+        self.outputs = outputs
+        self.outputUID = outputUID
+        outputVolume = volume
     }
 
     // MARK: Sound output follows the connection state
@@ -1428,6 +1557,8 @@ final class AppModel {
     // controller runs. Whether the link to the headphones is up for them (the controls are usable)
     private(set) var controlStates: [String: HeadsetControlState] = [:]
     private(set) var controlLinkUp = false
+    @ObservationIgnored private var lastControlRefresh = Date.distantPast
+    @ObservationIgnored private var codecCheckPending: String?
     // Most recent background automatic query failure (shown once at the top slot of the controls card)
     private(set) var controlReadFailure: HeadsetControlError?
     // Failures of automatic commands of the current headphones on this connection (HeadsetHealthMonitor), and the keys of
@@ -2074,6 +2205,16 @@ final class AppModel {
         guard address == settings.activeDevice else { return }
         controlStates[key] = state
         refreshControlLink()
+        if key == codecCheckPending, state.pending == .none {
+            codecCheckPending = nil
+            // The headphones may drop the link by themselves on this; give them a moment
+            if state.error == nil {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 3) { [weak self] in
+                    guard let self, address == self.settings.activeDevice, self.settings.enabled, self.callHandover == nil else { return }
+                    self.checkCodecsAgain()
+                }
+            }
+        }
         guard let control = controller?.controlChannel.control(forKey: key), Self.remembersValue(control),
               state.known != .unknown, state.pending == .none, let value = state.value else { return }
         devices.setControlValue(StoredControlValue(value), key: key, for: address)
@@ -2117,8 +2258,19 @@ final class AppModel {
     // The controls can be used: the link to the headphones is up, through Blue Bloom's session or macOS's connection
     var controlsAvailable: Bool { controlLinkUp }
 
+    // A control that provides this decides which codecs the headphones offer: once it is set, they are asked for them again
+    static let codecControl = "audio.sound-quality"
+
+    // Takes the headphones over once more to read their codecs
+    func checkCodecsAgain() {
+        guard !Snapshot.isActive else { return }
+        BBLogMessage("Asking the headphones for their codecs again")
+        restartController(connect: true)
+    }
+
     func setControlValue(_ value: Any, for control: HeadsetControl) {
         requestedValues[control.key] = value
+        if control.provides == Self.codecControl { codecCheckPending = control.key }
         if Snapshot.isActive {
             guard let normalized = control.normalizedValue(value) else { return }
             let known: HeadsetControlKnown = control.sync == .writeOnly ? .assumed : .confirmed

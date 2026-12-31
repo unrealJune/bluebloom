@@ -58,7 +58,7 @@ Any text editor opens a `.bbplugin` file; it is JSON.
 | `name`          | Required. Text, or a map of texts by BCP-47 language tag (`{ "en": "…", "zh-Hans": "…", "ja": "…" }`) matched automatically with fallback (exact tag → base language → `en` → first entry). All six user-visible text fields support this: `name`, `description`, `commands[*].name`, `controls[*].name`, `controls[*].options[*].label`, and `controls[*].confirm`. |
 | `description`, `author`, `homepage` | Shown when the plugin is installed.                                                    |
 | `match`         | Which headphones the plugin is for: a list of rules, one of which must fit. In a rule every part must fit: `vendorId` and `productId` (from the headphones' Bluetooth Device ID record; Export Diagnostics shows them) and `name` (`*` for any run of characters, `?` for one, case ignored). Many headphones report a chip maker's generic IDs, so give a `name` rule too. Switching a plugin on for headphones that fit no rule asks first. |
-| `transport`     | Where commands are sent unless a command has its own: `type` is `"rfcomm"`; `service` is `"spp"` (Serial Port, the default), a 16-bit UUID like `"0x1101"` or a 128-bit UUID; `channel`, an RFCOMM channel number from 1 to 30, only together with the `service` on it: a file with a bare `channel` (no `service`) is refused. Without a `channel` the service's channel is looked up on each connection; prefer that, as channel numbers differ between models and connections. |
+| `transport`     | Where commands are sent unless a command has its own: `type` is `"rfcomm"`; `service` is `"spp"` (Serial Port, the default), a 16-bit UUID like `"0x1101"` or a 128-bit UUID; `channel`, an RFCOMM channel number from 1 to 30, only together with the `service` on it: a file with a bare `channel` (no `service`) is refused. Without a `channel` the service's channel is looked up on each connection; prefer that, as channel numbers differ between models and connections. `framing` (format 3, capability `framing.sony-mdr`, only with a `service`) names an envelope Blue Bloom puts around every payload itself: see *Framing*. |
 | `commands`      | 1 to 64 commands. Required in format 2; in format 3 a plugin may have only `controls`.                    |
 | `frames`        | Format 3: up to 8 frame templates by name, see *Frame templates*.                                          |
 | `controls`      | Format 3: up to 32 controls shown in the menu, see *Controls*.                                             |
@@ -211,6 +211,7 @@ writes the frame once; Blue Bloom fills in the length and the checksum, so nobod
 | `{seq:u8}`         | both      | A number that counts up with every frame that has one, per connection.                     |
 | `{value}`          | body      | A slider's or stepper's value, encoded (see *Controls*).                                    |
 | `{bytes}`          | body      | The `bytes` of a toggle's or choice's option.                                              |
+| `{control:id\|hex}` | body of a `set` | The bytes the plugin's other control `id` has for its value now, or `hex` while that is unknown; for headphones that take several settings in one message (capability `controlBytes`). |
 
 At most 8 placeholders per template and 8 templates. Checksums: `sum8` (sum of the bytes), `xor8`, `crc8` (polynomial
 0x07, CRC-8/SMBUS), `crc16-xmodem`, `crc16-ccitt-false`, `crc16-modbus`, `crc32` (as zlib). 16- and 32-bit checksums are
@@ -219,6 +220,15 @@ those protocols do. There are no expressions: only these.
 
 With the template above, the HUAWEI body `2B A2 01 01 01` becomes `5A 00 06 00 2B A2 01 01 01 B5 EF`, the frame their
 phone app sends.
+
+### Framing
+
+Some headphones number, acknowledge and escape every message, which templates cannot express. A `transport` with
+`"framing": "sony-mdr"` leaves that to Blue Bloom, for Sony headphones on service `956C7B26-D49A-4BA8-B03F-B17D393CB6E2`:
+it adds the start and end marks, escaping, sequence number, length and checksum, waits for the headphones' acknowledgement
+of each message (0.6 s, up to 3 attempts), acknowledges theirs, and opens each connection with the `00 00` handshake.
+Everything in the plugin is then the bare payload: `"66 19"` asks for the listening mode, and patterns and offsets count
+from the first byte of the answer's payload.
 
 ### Controls
 
@@ -261,7 +271,10 @@ A control is a setting of the headphones shown in the menu with its state: what 
 | `id`         | Unique in the plugin; letters, digits, dots, dashes, underscores. Required.                               |
 | `type`       | `toggle`, `choice`, `slider`, `stepper` or `action`. Required.                                            |
 | `name`       | Required (text or language map). `icon` (an SF Symbol), `provides` and `transport` as for commands.       |
-| `options`    | Choice: 2 to 16 options, each with a `value` (what commands and the state name it), `bytes` (what `{bytes}` becomes) and a `label` (text or language map). Toggle: two options valued `"off"` and `"on"`, or simply `"on": "01", "off": "00"`. |
+| `options`    | Choice: 2 to 16 options, each with a `value` (what commands and the state name it), `bytes` (what `{bytes}` becomes) and a `label` (text or language map). Toggle: two options valued `"off"` and `"on"`, or simply `"on": "01", "off": "00"`. An option may have an `icon` (an SF Symbol) and `first`, a whole message sent before the value, such as one that ends a mode the option cannot go with (capability `optionFirst`). |
+| `prominent`  | `true` keeps the control in view as a section with a row per option; the others are compact rows under *More*. When no control says so, the first few are in view. |
+| `under`      | `{"control": "listening-mode", "value": "ambient"}`: shown only while that option is chosen, right under it. |
+| `group`      | Three or more sliders with the same `group` under one option are drawn side by side, as an equalizer. |
 | `min`, `max`, `step`, `unit` | Slider and stepper: at most 200 steps from `min` to `max`.                               |
 | `encode`     | Slider and stepper: `type` (`u8`, `i8`, `u16le`, `u16be`, `i16le`, `i16be`, `u32le`, `u32be`), then the value is clamped to `min`…`max`, put on a step, and written as `round(value × scale + offset)` (`scale` default 1, `offset` default 0), unless `map` has bytes for it: `{ "-6": "F4" }`. Every step must fit; this is checked when the file is read. |
 | `set`        | How a value is written: `frame` (a template name, optional), `body` (with `{bytes}` for a toggle or choice, `{value}` for a slider or stepper), and an optional `ack`: `match` (the answer that confirms it), `nack` (the one that refuses it), `timeout`. |
@@ -273,6 +286,16 @@ A control is a setting of the headphones shown in the menu with its state: what 
 | `onConnect`  | `"query"` (the default with a `query`), `"restore"` (send the last value again, for headphones that forget it) or `"nothing"`. |
 | `refreshControls` | Up to 16 IDs of other controls in the same plugin (no self-reference). After a write or action succeeds while connected, each listed control that has a `query` is queued to be read once so coupled settings stay in sync. |
 | `steps`, `confirm` | Action: its steps, and a question (text or language map) asked before they run.                      |
+
+A control that provides `audio.sound-quality` decides which codecs the headphones offer: once it is set, Blue Bloom reads them
+again.
+
+Controls that provide `battery.main`, `battery.left`, `battery.right` or `battery.case` (query only, in percent) are shown as
+the battery under the headphones' name. A control that can be asked for but is never answered, while others of the plugin
+are, is left out of the menu: that model does not have it.
+
+`bluebloom read <headphones> <file.bbplugin>` prints what connected headphones answer for every control; with a control and a
+value added, it sets that first.
 
 ### What Blue Bloom knows of a control
 
@@ -329,3 +352,7 @@ Examples are in [`docs/plugins`](plugins):
 
 - [`docs/plugins/huawei-freebuds-sound-quality.bbplugin`](plugins/huawei-freebuds-sound-quality.bbplugin) — switches audio priority with `beforeCodecSelection` so the earbuds offer LDAC, using a CRC-16/XMODEM frame template and a menu `choice` control.
 - [`docs/plugins/focal-bathys.bbplugin`](plugins/focal-bathys.bbplugin) — bidirectional GAIA v2 controls (`choice`, `toggle`, 5-band `slider` EQ, and `action`), `query` readbacks on connect, `nack` handling, and `refreshControls` to keep coupled ANC settings in sync.
+
+The plugins that come with Blue Bloom are in [App/Resources/Plugins](../App/Resources/Plugins): Sony WH-1000XM6 and
+WF-1000XM5. They are installed and switched on for those headphones the first time Blue Bloom sees them, and stay off or
+removed once you say so. Their messages follow [SonyHub](https://github.com/gst537/SonyHub) by gst537 (MIT License).

@@ -54,6 +54,52 @@ final class PluginStore {
         files = defaults.dictionary(forKey: Self.key) as? [String: Data] ?? [:]
         order = defaults.stringArray(forKey: Self.orderKey) ?? []
         reload()
+        installBundled()
+    }
+
+    // MARK: Plugins that come with the app (Resources/Plugins)
+
+    // Installed once, and again when the app brings a newer version of one still installed. One the user removed stays removed
+    private static let bundledKey = "BundledPlugins"
+    // By headphones: the bundled plugins switched on for them once; the user's switch counts from then on
+    private static let bundledOfferedKey = "BundledPluginsOffered"
+    @ObservationIgnored private(set) var bundledIDs: Set<String> = []
+
+    static var bundledFiles: [Data] {
+        (Bundle.main.urls(forResourcesWithExtension: fileExtension, subdirectory: nil) ?? [])
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }.compactMap { try? Data(contentsOf: $0) }
+    }
+
+    private func installBundled() {
+        var installed = defaults.dictionary(forKey: Self.bundledKey) as? [String: String] ?? [:]
+        for data in Self.bundledFiles {
+            guard case .success(let bundled) = Self.read(data) else { continue }
+            let id = bundled.identifier
+            bundledIDs.insert(id)
+            if let before = installed[id] {
+                let present = plugin(id)?.version
+                guard before.compare(bundled.version, options: .numeric) == .orderedAscending,
+                      let present, present.compare(bundled.version, options: .numeric) == .orderedAscending else { continue }
+            } else if files[id] != nil {
+                // The user's own copy under this id: kept
+                installed[id] = bundled.version
+                continue
+            }
+            if case .success = install(data) { installed[id] = bundled.version }
+        }
+        defaults.set(installed, forKey: Self.bundledKey)
+    }
+
+    // The bundled plugins made for headphones of this name that were not switched on for them before; noted as such
+    func takeBundledOffers(address: String, name: String) -> [String] {
+        let fitting = plugins.filter { bundledIDs.contains($0.identifier) && $0.matchesVendorID(nil, productID: nil, name: name) }.map(\.identifier)
+        guard !fitting.isEmpty else { return [] }
+        var offered = defaults.dictionary(forKey: Self.bundledOfferedKey) as? [String: [String]] ?? [:]
+        let new = fitting.filter { !(offered[address] ?? []).contains($0) }
+        guard !new.isEmpty else { return [] }
+        offered[address, default: []] += new
+        defaults.set(offered, forKey: Self.bundledOfferedKey)
+        return new
     }
 
     // The plugin a file holds, or why it is refused (in English, see HeadsetPlugin read)

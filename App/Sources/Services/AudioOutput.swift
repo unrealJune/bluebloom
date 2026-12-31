@@ -3,6 +3,13 @@ import BlueBloomEngine
 import CoreAudio
 import Foundation
 
+// An output in the menu, by its CoreAudio UID
+struct SoundOutput: Identifiable, Equatable {
+    let id: String
+    let name: String
+    let symbol: String
+}
+
 enum AudioOutput {
     private static let previousOutputKey = "PreviousOutputUID"
 
@@ -149,6 +156,84 @@ enum AudioOutput {
         return devices.first { device in
             property(device, kAudioDevicePropertyTransportType, UInt32(0)) == kAudioDeviceTransportTypeBuiltIn && outputStreamCount(device) > 0
         }
+    }
+
+    // MARK: The menu's volume slider and output list
+
+    // The outputs macOS's Sound menu lists, without the Blue Bloom device and those of the given headphones
+    static func outputs(besides headphones: [String]) -> [SoundOutput] {
+        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDevices,
+                                                 mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        var size: UInt32 = 0
+        guard AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size) == noErr else { return [] }
+        var devices = [AudioObjectID](repeating: 0, count: Int(size) / MemoryLayout<AudioObjectID>.size)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &devices) == noErr else { return [] }
+        return devices.compactMap { device -> SoundOutput? in
+            guard outputStreamCount(device) > 0, let uid = uid(of: device), uid != VirtualDeviceUID,
+                  !headphones.contains(where: { isDevice(uid: uid, of: $0) }),
+                  property(device, kAudioDevicePropertyIsHidden, UInt32(0)) != 1,
+                  property(device, kAudioDevicePropertyDeviceCanBeDefaultDevice, UInt32(1), scope: kAudioObjectPropertyScopeOutput) != 0
+            else { return nil }
+            let name = name(of: device) ?? uid
+            return SoundOutput(id: uid, name: name, symbol: symbol(transport: property(device, kAudioDevicePropertyTransportType, UInt32(0)) ?? 0, name: name))
+        }
+        .sorted { ($0.name, $0.id) < ($1.name, $1.id) }
+    }
+
+    static func isDevice(uid: String, of address: String) -> Bool { uid.uppercased().hasPrefix(headphonesKey(address)) }
+
+    private static func symbol(transport: UInt32, name: String) -> String {
+        switch transport {
+        case kAudioDeviceTransportTypeBuiltIn: return name.contains("MacBook") ? "laptopcomputer" : name.contains("Headphone") ? "headphones" : "desktopcomputer"
+        case kAudioDeviceTransportTypeHDMI, kAudioDeviceTransportTypeDisplayPort: return "display"
+        case kAudioDeviceTransportTypeAirPlay: return "airplay.audio"
+        case kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE: return "headphones"
+        case kAudioDeviceTransportTypeAggregate, kAudioDeviceTransportTypeVirtual: return "waveform"
+        default: return "hifispeaker"
+        }
+    }
+
+    // The main volume, or the first channels' when the device has none
+    private static func volumeElements(_ device: AudioObjectID, _ selector: AudioObjectPropertySelector) -> [AudioObjectPropertyElement] {
+        func settable(_ element: AudioObjectPropertyElement) -> Bool {
+            var address = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeOutput, mElement: element)
+            var result: DarwinBoolean = false
+            return AudioObjectHasProperty(device, &address) && AudioObjectIsPropertySettable(device, &address, &result) == noErr && result.boolValue
+        }
+        return settable(kAudioObjectPropertyElementMain) ? [kAudioObjectPropertyElementMain] : [1, 2].filter(settable)
+    }
+
+    private static func get<T>(_ device: AudioObjectID, _ selector: AudioObjectPropertySelector, _ element: AudioObjectPropertyElement, _ initial: T) -> T? {
+        var address = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeOutput, mElement: element)
+        var value = initial
+        var size = UInt32(MemoryLayout<T>.size)
+        return withUnsafeMutablePointer(to: &value) { AudioObjectGetPropertyData(device, &address, 0, nil, &size, $0) } == noErr ? value : nil
+    }
+
+    private static func set<T>(_ device: AudioObjectID, _ selector: AudioObjectPropertySelector, _ element: AudioObjectPropertyElement, _ value: T) {
+        var address = AudioObjectPropertyAddress(mSelector: selector, mScope: kAudioObjectPropertyScopeOutput, mElement: element)
+        var value = value
+        _ = withUnsafePointer(to: &value) { AudioObjectSetPropertyData(device, &address, 0, nil, UInt32(MemoryLayout<T>.size), $0) }
+    }
+
+    static func volume(of device: AudioObjectID) -> Double? {
+        volumeElements(device, kAudioDevicePropertyVolumeScalar)
+            .compactMap { get(device, kAudioDevicePropertyVolumeScalar, $0, Float32(0)) }.max().map(Double.init)
+    }
+
+    static func setVolume(_ volume: Double, of device: AudioObjectID) {
+        for element in volumeElements(device, kAudioDevicePropertyVolumeScalar) {
+            set(device, kAudioDevicePropertyVolumeScalar, element, Float32(min(max(volume, 0), 1)))
+        }
+        if volume > 0, isMuted(device) { setMuted(false, of: device) }
+    }
+
+    static func isMuted(_ device: AudioObjectID) -> Bool {
+        volumeElements(device, kAudioDevicePropertyMute).contains { get(device, kAudioDevicePropertyMute, $0, UInt32(0)) == 1 }
+    }
+
+    static func setMuted(_ muted: Bool, of device: AudioObjectID) {
+        for element in volumeElements(device, kAudioDevicePropertyMute) { set(device, kAudioDevicePropertyMute, element, UInt32(muted ? 1 : 0)) }
     }
 
     // Input-only devices (microphones) cannot be outputs: decide by the number of output streams

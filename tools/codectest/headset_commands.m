@@ -14,6 +14,7 @@
 #import <sys/socket.h>
 #import <unistd.h>
 #import "HeadsetCommands.h"
+#import "HeadsetFraming.h"
 
 static int gFailures;
 
@@ -1536,6 +1537,118 @@ static void TestGracefulCloseAndDiagnostics(void) {
     }
 }
 
+#pragma mark Sony framing
+
+static NSData *HexData(NSString *hex) {
+    return [HeadsetCommand dataFromHex:hex] ?: NSData.data;
+}
+
+// Headphones that speak Sony's envelope: they acknowledge every payload and answer as answers says (payload hex to payload hex)
+static void SpeakSony(FakeHeadphones *headphones, NSDictionary<NSString *, NSString *> *answers, NSMutableArray<NSString *> *heard, NSUInteger deafTo) {
+    SonyMDRCodec *codec = [SonyMDRCodec new];
+    __block uint8_t sequence = 0;
+    __block NSUInteger ignored = 0;
+    headphones.answer = ^NSData *(NSData *bytes, NSUInteger arrival) {
+        NSMutableData *reply = [NSMutableData data];
+        for (SonyMDRMessage *message in [codec messagesFrom:bytes]) {
+            NSString *payload = [HeadsetCommand hexFromData:message.payload];
+            if (message.type == SonyMDRTypeAck) {
+                [heard addObject:[NSString stringWithFormat:@"ack %u", message.sequence]];
+                continue;
+            }
+            [heard addObject:[NSString stringWithFormat:@"%u: %@", message.sequence, payload]];
+            if (ignored < deafTo) {
+                ignored++;
+                continue;
+            }
+            [reply appendData:[SonyMDRCodec frameOfType:SonyMDRTypeAck sequence:(uint8_t)(1 - message.sequence) payload:nil]];
+            NSString *answer = answers[payload];
+            if (!answer) continue;
+            [reply appendData:[SonyMDRCodec frameOfType:SonyMDRTypeData sequence:sequence payload:HexData(answer)]];
+            sequence = 1 - sequence;
+        }
+        return reply;
+    };
+}
+
+static void TestSonyFraming(void) {
+    printf("Sony framing\n");
+    Check([[SonyMDRCodec frameOfType:SonyMDRTypeData sequence:0 payload:HexData(@"00 00")] isEqualToData:HexData(@"3E 0C 00 00 00 00 02 00 00 0E 3C")],
+        @"a payload gets its start, type, sequence, length, checksum and end");
+    NSData *special = HexData(@"3C 3D 3E 00");
+    NSData *frame = [SonyMDRCodec frameOfType:SonyMDRTypeData sequence:1 payload:special];
+    Check([[HeadsetCommand hexFromData:frame] containsString:@"3D 2C 3D 2D 3D 2E 00"], @"reserved bytes inside are escaped");
+    SonyMDRCodec *codec = [SonyMDRCodec new];
+    NSMutableArray<SonyMDRMessage *> *messages = [NSMutableArray array];
+    for (NSUInteger i = 0; i < frame.length; i++) [messages addObjectsFromArray:[codec messagesFrom:[frame subdataWithRange:NSMakeRange(i, 1)]]];
+    Check(messages.count == 1 && [messages[0].payload isEqualToData:special] && messages[0].sequence == 1, @"and come back when a frame arrives byte by byte");
+    BOOL all = YES;
+    for (int byte = 0; byte < 256; byte++) {
+        uint8_t value = (uint8_t)byte;
+        NSData *payload = Bytes(&value, 1);
+        NSArray<SonyMDRMessage *> *back = [[SonyMDRCodec new] messagesFrom:[SonyMDRCodec frameOfType:SonyMDRTypeData sequence:0 payload:payload]];
+        all = all && back.count == 1 && [back[0].payload isEqualToData:payload];
+    }
+    Check(all, @"every payload byte and checksum survives the way there and back");
+    NSMutableData *damaged = [frame mutableCopy];
+    ((uint8_t *)damaged.mutableBytes)[2] ^= 1;
+    [damaged appendData:[frame subdataWithRange:NSMakeRange(0, 5)]];
+    [damaged appendData:frame];
+    Check([codec messagesFrom:damaged].count == 1, @"a damaged frame and one cut short are left out, the next one is read");
+
+    NSString *transport = @"\"transport\": {\"service\": \"spp\", \"framing\": \"sony-mdr\"}";
+    NSString *steps = @"{\"trigger\": \"wake\", \"steps\": [{\"send\": \"66 19\"}, {\"expect\": \"67 19 01 *\", \"timeout\": 0.5}]},"
+                      @"{\"trigger\": \"wake\", \"steps\": [{\"send\": \"68 19 01 01 00 00 01\"}]}";
+    NSMutableArray<NSString *> *heard = [NSMutableArray array];
+    Run *run = RunPlugin(Plugin3(transport, steps), ^(FakeHeadphones *headphones, HeadsetCommandRunner *runner) {
+        SpeakSony(headphones, @{@"00 00": @"01 00 03 00 00 00 00 00", @"66 19": @"67 19 01 01 00 00 01 00 00"}, heard, 0);
+    }, 4);
+    NSArray<NSString *> *payloads = [heard filteredArrayUsingPredicate:[NSPredicate predicateWithFormat:@"NOT SELF BEGINSWITH 'ack'"]];
+    Check(run.completed && [run outcome:0] == HeadsetCommandOutcomeOK && [run outcome:1] == HeadsetCommandOutcomeSent, @"a query is answered and a write is delivered");
+    Check([payloads isEqualToArray:(@[@"0: 00 00", @"1: 66 19", @"0: 68 19 01 01 00 00 01"])],
+        @"after one greeting for the channel, with the sequence numbers the headphones ask for");
+    Check([heard containsObject:@"ack 1"] && [heard containsObject:@"ack 0"], @"what the headphones send is acknowledged");
+    Check([[run report:0].reply isEqualToData:HexData(@"67 19 01 01 00 00 01 00 00")], @"the report has the payload without its envelope");
+
+    [heard removeAllObjects];
+    run = RunPlugin(Plugin3(transport, steps), ^(FakeHeadphones *headphones, HeadsetCommandRunner *runner) {
+        SpeakSony(headphones, @{@"00 00": @"01 00", @"66 19": @"67 19 01 01 00 00 01"}, heard, 1);
+    }, 5);
+    Check([run outcome:0] == HeadsetCommandOutcomeOK && [heard[0] isEqualToString:@"0: 00 00"] && [heard[1] isEqualToString:@"0: 00 00"],
+        @"a payload that is not acknowledged is sent again with the same number");
+    run = RunPlugin(Plugin3(transport, @"{\"trigger\": \"wake\", \"steps\": [{\"send\": \"66 19\"}]}"), ^(FakeHeadphones *headphones, HeadsetCommandRunner *runner) {
+        SpeakSony(headphones, @{}, heard, 1000);
+    }, 6);
+    Check(run.completed && [run outcome:0] == HeadsetCommandOutcomeFailed && [run report:0].failure == HeadsetFailureNoReply,
+        @"headphones that never acknowledge make it fail, not hang");
+
+    NSString *error = nil;
+    Check(!Read(Plugin3(@"\"transport\": {\"service\": \"spp\", \"framing\": \"other\"}", steps), &error) && [error containsString:@"framing"], @"an unknown framing is refused");
+    HeadsetPlugin *plugin = Read(Plugin3(transport, steps), &error);
+    HeadsetPlugin *again = [HeadsetPlugin pluginFromData:plugin.jsonData languages:nil appVersion:nil error:&error];
+    Check([again.commands.firstObject.framing isEqualToString:HeadsetFramingSonyMDR] && [plugin.usedCapabilities containsObject:@"framing.sony-mdr"],
+        @"a framing survives writing out, and is a capability");
+}
+
+static void TestControlBytes(void) {
+    printf("Controls that go in one frame\n");
+    NSString *controls = @"\"controls\": [{\"id\": \"mode\", \"type\": \"choice\", \"name\": \"Mode\", \"options\": [{\"value\": \"a\", \"bytes\": \"00\", \"icon\": \"ear\"},"
+        @" {\"value\": \"b\", \"bytes\": \"01\", \"first\": \"E8 04 01\"}], \"set\": {\"body\": \"68 {bytes} {control:level|0A}\"}},"
+        @" {\"id\": \"level\", \"type\": \"slider\", \"name\": \"Level\", \"min\": 1, \"max\": 20, \"encode\": {\"type\": \"u8\"}, \"prominent\": true,"
+        @" \"under\": {\"control\": \"mode\", \"value\": \"%@\"}, \"set\": {\"body\": \"69 {value}\"}}]";
+    NSString *error = nil;
+    HeadsetPlugin *plugin = Read(Plugin3([NSString stringWithFormat:controls, @"b"], @""), &error);
+    HeadsetControl *mode = [plugin controlWithIdentifier:@"mode"], *level = [plugin controlWithIdentifier:@"level"];
+    Check([[mode writeCommandForValue:@"a" error:NULL].firstPayload isEqualToData:HexData(@"68 00 0A")], @"the bytes after | stand for a value that is not known");
+    HeadsetCommand *write = [mode writeCommandForValue:@"b" controlBytes:^NSData *(NSString *identifier) { return [level bytesForValue:@7]; } error:NULL];
+    Check(write.steps.count == 2 && [write.steps[0].payload isEqualToData:HexData(@"E8 04 01")] && [write.steps[1].payload isEqualToData:HexData(@"68 01 07")],
+        @"the other control's value goes in when it is known, after the option's first frame");
+    Check(level.prominent && [level.underControl isEqualToString:@"mode"] && [mode.options[0].icon isEqualToString:@"ear"], @"how the menu shows it is read");
+    Check(!Read(Plugin3([NSString stringWithFormat:controls, @"c"], @""), &error), @"\"under\" an option that is not there is refused");
+    Check(!Read(Plugin3([[NSString stringWithFormat:controls, @"b"] stringByReplacingOccurrencesOfString:@"{control:level" withString:@"{control:other"], @""), &error),
+        @"and so is a control that is not there");
+}
+
 int main(void) {
     @autoreleasepool {
         const uint8_t quality[] = {0x5A, 0x00, 0x06, 0x00, 0x2B, 0xA2, 0x01, 0x01, 0x01, 0xB5, 0xEF};
@@ -1737,6 +1850,8 @@ int main(void) {
         TestRunner();
         TestRunner3();
         TestGracefulCloseAndDiagnostics();
+        TestSonyFraming();
+        TestControlBytes();
 
         printf("\n%s\n", gFailures ? "FAILED" : "All checks passed");
         return gFailures ? 1 : 0;

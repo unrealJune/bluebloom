@@ -4,6 +4,7 @@
 // Demo mode (for development): `BlueBloom --demo` also uses mock data and doesn't touch Bluetooth, but stays in the menu bar and switches state every 4 seconds,
 // to see the layout of the real menu bar popover as its content changes (snapshot mode can't render the popover's own behavior).
 // With `--demo-window`: stays in the streaming state and also puts the panel in a regular window (titled Blue Bloom Demo), so the accessibility API can click menus and read checkmarks to verify interaction.
+// `--demo-headphones WH-1000XM6|WF-1000XM5` shows those with the controls that come with the app.
 // `--demo-appearance light|dark` fixes the demo window's appearance regardless of the system setting (used for the README screenshot).
 // Both modes write settings to a separate domain and never persist device records, so the release app is unaffected.
 import AppKit
@@ -101,6 +102,9 @@ enum Snapshot {
             let jitter: Double = Double(i % 7) * 6
             return 900 + wave + jitter
         }
+
+        let speakers = SoundOutput(id: "BuiltInSpeakerDevice", name: output, symbol: "laptopcomputer")
+        model.loadPreview(outputs: [speakers], outputUID: speakers.id, volume: 0.45)
 
         // Scene 1: streaming LDAC at 96k
         model.settings.activeDevice = devices[1].address
@@ -225,8 +229,8 @@ enum Snapshot {
         // Scene 9: plugin controls, five or more of them: the first three and "Show 3 more controls"
         model.loadPreview(controlStates: normal, linkUp: true, log: log)
         render(MenuContentView(), model: model, name: "\(language)-menu-plugin-controls", directory: directory)
-        render(HeadsetPluginControlsSection(startsExpanded: true).padding(12), model: model, name: "\(language)-menu-plugin-controls-expanded",
-               directory: directory, width: 348)
+        render(HeadsetPluginControlsSection(startsExpanded: true).padding(.vertical, 12), model: model, name: "\(language)-menu-plugin-controls-expanded",
+               directory: directory, width: MenuMetrics.width)
 
         // Scene 10: both critical automatic commands failed on this connection: one notice for both, and the dot on the icon
         let monitor = HeadsetHealthMonitor(clock: HeadsetMainQueueClock.shared())
@@ -252,6 +256,18 @@ enum Snapshot {
         model.loadPreview(status: .standby, configuration: nil, battery: -1, history: [], driver: .current)
         model.loadPreview(controlStates: normal, linkUp: false, log: log)
         render(MenuContentView(), model: model, name: "\(language)-menu-plugin-unavailable", directory: directory)
+
+        // Scenes 13 and 14: the plugins that come with the app, for over-ear headphones and earbuds
+        for (index, name) in ["WH-1000XM6", "WF-1000XM5"].enumerated() {
+            let sony = loadSonyPreview(model: model, name: name, codecs: remote([.ldac, .aac, .sbc]))
+            model.loadPreview(status: .streaming, configuration: ldac, battery: -1, history: history, driver: .current)
+            model.loadPreview(controlStates: sony, linkUp: true)
+            render(MenuContentView(), model: model, name: "\(language)-menu-sony-\(index + 1)", directory: directory)
+            render(HeadsetPluginControlsSection(startsExpanded: true).padding(.vertical, 12), model: model,
+                   name: "\(language)-menu-sony-\(index + 1)-expanded", directory: directory, width: MenuMetrics.width)
+        }
+        model.devices.loadPreview(devices: devices, records: pluginRecords)
+        model.settings.activeDevice = devices[1].address
 
         // Plugins pane (Installed & Activity tabs), one plugin's details (Overview & Activity), and a sample diagnostic report
         model.loadPreview(status: .streaming, configuration: ldac, battery: 80, history: history, driver: .current)
@@ -293,6 +309,36 @@ enum Snapshot {
         ], state: .pairing("00-1b-66-aa-bb-cc"))
         render(PairingView(pairing: pairing), model: model, name: "\(language)-pairing", directory: directory)
         exit(0)
+    }
+
+    // Sony headphones with the plugin that comes with the app and every control read; returns the controls' states
+    @MainActor
+    private static func loadSonyPreview(model: AppModel, name: String, codecs: [RemoteCodec]) -> [String: HeadsetControlState] {
+        model.plugins.loadPreview(PluginStore.bundledFiles)
+        let device = BluetoothDevice(address: "ac-80-0a-00-00-01", name: name, isConnected: true, minorClass: 6)
+        let other = BluetoothDevice(address: "ac-80-0a-00-00-02", name: name.hasPrefix("WH") ? "WF-1000XM5" : "WH-1000XM6", isConnected: false, minorClass: 6)
+        let fitting = model.plugins.plugins.first { $0.identifier.hasPrefix("app.bluebloom.sony") && $0.matchesVendorID(nil, productID: nil, name: name) }
+        model.devices.loadPreview(devices: [device, other], records: [
+            device.address: DeviceRecord(codecs: codecs, plugins: fitting.map { [$0.identifier] } ?? []),
+            other.address: DeviceRecord(codecs: codecs),
+        ])
+        model.settings.activeDevice = device.address
+        let choices = ["listening-mode": "ambient", "equalizer": "custom", "background-music": "off", "auto-power-off": "5min"]
+        let numbers: [String: Double] = ["ambient-level": 12, "battery": 96, "battery-left": 80, "battery-right": 85, "battery-case": 60]
+        let bands: [Double] = [4, 3, 1, 0, -1, -2, 0, 2, 3, 4]
+        var states: [String: HeadsetControlState] = [:]
+        for control in fitting?.controls ?? [] {
+            let value: Any
+            switch control.kind {
+            case .choice: value = choices[control.identifier] ?? control.options.first?.value ?? ""
+            case .toggle: value = control.identifier == "speak-to-chat" || control.identifier == "voice" ? "off" : "on"
+            default:
+                let band = Int(control.identifier.dropFirst(3)).map { bands[($0 - 1) % bands.count] }
+                value = NSNumber(value: numbers[control.identifier] ?? band ?? 0)
+            }
+            states[control.key] = HeadsetControlState.unknown().withKnown(.confirmed, value: value, basis: .query, at: 0)
+        }
+        return states
     }
 
     @MainActor
@@ -343,12 +389,35 @@ enum Snapshot {
                 index = 2
                 apply()
             }
-            let window = NSWindow(contentRect: NSRect(x: 200, y: 200, width: 348, height: 600), styleMask: [.titled, .closable],
+            // --demo-headphones <name>: WH-1000XM6 or WF-1000XM5 with the controls that come with the app
+            if let i = arguments.firstIndex(of: "--demo-headphones"), i + 1 < arguments.count {
+                let states = loadSonyPreview(model: model, name: arguments[i + 1], codecs: remote([.ldac, .aac, .sbc]))
+                model.loadPreview(status: .streaming, configuration: ldac, battery: -1, history: history, driver: .current)
+                model.loadPreview(controlStates: states, linkUp: true)
+            }
+            model.loadPreview(outputs: [SoundOutput(id: "BuiltInSpeakerDevice", name: "MacBook Pro Speakers", symbol: "laptopcomputer")],
+                              outputUID: nil, volume: 0.45)
+            let host = NSHostingView(rootView: MenuContentView().environment(model))
+            let window = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize), styleMask: [.titled, .closable, .fullSizeContentView],
                                   backing: .buffered, defer: false)
             window.title = "Blue Bloom Demo"
-            window.center()
             window.isReleasedWhenClosed = false
-            window.contentView = NSHostingView(rootView: MenuContentView().environment(model))
+            // The menu bar panel's own surface: Liquid Glass, without a title bar
+            if #available(macOS 26, *) {
+                window.titleVisibility = .hidden
+                window.titlebarAppearsTransparent = true
+                for button in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] { window.standardWindowButton(button)?.isHidden = true }
+                window.isOpaque = false
+                window.backgroundColor = .clear
+                host.safeAreaRegions = []
+                let glass = NSGlassEffectView()
+                glass.cornerRadius = 20
+                glass.contentView = host
+                window.contentView = glass
+            } else {
+                window.contentView = host
+            }
+            window.center()
             if let i = CommandLine.arguments.firstIndex(of: "--demo-appearance"), i + 1 < CommandLine.arguments.count {
                 window.appearance = NSAppearance(named: CommandLine.arguments[i + 1] == "dark" ? .darkAqua : .aqua)
             }

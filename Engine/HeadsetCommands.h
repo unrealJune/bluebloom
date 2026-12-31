@@ -202,6 +202,13 @@ typedef NS_ENUM(NSInteger, HeadsetLengthCovers) {
 // ("2B A2 01 01 {bytes}"). Allowed placeholders: in a layout {body} (exactly once), {len:<type>} and {crc:<checksum>} (at most
 // once each), {seq:u8}; in a body {value} (a slider's encoded number), {bytes} (a choice's option bytes), {seq:u8}. At most
 // HeadsetFrameMaxPlaceholders
+// {control:ambient-level|0A} in a body of a control's "set": the bytes the plugin's other control has for its value now, for
+// headphones that take several settings in one frame; those after "|" while its value is not known
+@interface HeadsetControlReference : NSObject
+@property (nonatomic, copy) NSString *identifier;
+@property (nonatomic, copy) NSData *otherwise;
+@end
+
 @interface HeadsetFrameTemplate : NSObject <NSCopying>
 @property (nonatomic, readonly, copy) NSString *name;   // The frame's name in "frames"; empty for a body
 @property (nonatomic, readonly) BOOL isLayout;
@@ -210,6 +217,9 @@ typedef NS_ENUM(NSInteger, HeadsetLengthCovers) {
 @property (nonatomic, readonly) BOOL usesValue;         // {value}
 @property (nonatomic, readonly) BOOL usesOptionBytes;   // {bytes}
 @property (nonatomic, readonly) NSUInteger placeholderCount;
+@property (nonatomic, readonly) NSArray<HeadsetControlReference *> *controlReferences;
+// The same with the bytes of the controls it names (nil from the block: not known)
+- (HeadsetFrameTemplate *)templateWithControlBytes:(NSData *_Nullable (^_Nullable)(NSString *identifier))controlBytes;
 // frames.<name>: { "layout": "…" or ["…", …], "len": { "covers": "rest"|"body"|"all", "adjust": n }, "crc": { "from": n } }
 + (nullable instancetype)layoutNamed:(NSString *)name fromJSON:(id)value error:(NSString *_Nullable *_Nullable)error;
 + (nullable instancetype)bodyFromText:(NSString *)text error:(NSString *_Nullable *_Nullable)error;
@@ -314,6 +324,8 @@ typedef NS_ENUM(NSInteger, HeadsetStepKind) {
 // between models of one maker, so plugins should name the service
 @property (nonatomic) uint8_t channel;
 @property (nonatomic, copy, nullable) NSString *serviceUUID;
+// The envelope its bytes go in (HeadsetFraming.h); nil: they are the frame
+@property (nonatomic, copy, nullable) NSString *framing;
 @property (nonatomic, copy) NSArray<HeadsetCommandStep *> *steps;
 // Only for HeadsetCommandTriggerBeforeCodecSelection
 @property (nonatomic) HeadsetCommandAfterwards afterwards;
@@ -411,6 +423,9 @@ typedef NS_ENUM(NSInteger, HeadsetControlOnConnect) {
 @property (nonatomic, copy) NSString *value;    // As commands and the state name it ("quality", "on")
 @property (nonatomic, copy) NSString *label;    // In the preferred language; the value when the file gives none
 @property (nonatomic, copy) NSData *bytes;      // What {bytes} stands for when it is written
+@property (nonatomic, copy) NSString *icon;     // SF Symbol name, may be empty
+// A whole frame sent before the write ("first"), such as one that ends a mode this option cannot go with; nil when none
+@property (nonatomic, copy, nullable) NSData *first;
 @end
 
 // A number to bytes: clamped to min…max and to a step, then a map entry if there is one for it, otherwise
@@ -466,6 +481,12 @@ typedef NS_ENUM(NSInteger, HeadsetControlOnConnect) {
 @property (nonatomic, copy) NSString *name;
 @property (nonatomic, copy) NSString *icon;               // SF Symbol name, may be empty
 @property (nonatomic, copy) NSString *provides;           // As HeadsetCommand.provides: the first plugin naming a key has it
+// How the menu shows it: "prominent" ones stay in view, the others fold away; those with one "group" are shown together;
+// "under" an option of a choice, it is there only while that option is chosen (nil: always)
+@property (nonatomic) BOOL prominent;
+@property (nonatomic, copy) NSString *group;
+@property (nonatomic, copy, nullable) NSString *underControl;
+@property (nonatomic, copy, nullable) NSString *underValue;
 @property (nonatomic, copy) NSString *confirm;            // For an action: asked before it runs (empty: not asked)
 @property (nonatomic, copy) NSArray<HeadsetControlOption *> *options;   // Toggle (off, on) and choice
 @property (nonatomic) double minimum;
@@ -482,6 +503,7 @@ typedef NS_ENUM(NSInteger, HeadsetControlOnConnect) {
 // Where it is sent, as HeadsetCommand
 @property (nonatomic) uint8_t channel;
 @property (nonatomic, copy, nullable) NSString *serviceUUID;
+@property (nonatomic, copy, nullable) NSString *framing;
 // An action's steps
 @property (nonatomic, copy) NSArray<HeadsetCommandStep *> *actionSteps;
 // Identifiers of other controls in the same plugin to re-query after a successful write or action
@@ -499,6 +521,11 @@ typedef NS_ENUM(NSInteger, HeadsetControlOnConnect) {
 // The command that writes the value (send, then the ack when there is one), the one that reads it, the one an action runs.
 // Identifiers "<key>#set", "<key>#query", "<key>#action"; nil when the control has none, or the value cannot be written
 - (nullable HeadsetCommand *)writeCommandForValue:(id)value error:(NSString *_Nullable *_Nullable)error;
+// The same with what other controls of the plugin have now, for {control:…} in its body
+- (nullable HeadsetCommand *)writeCommandForValue:(id)value controlBytes:(NSData *_Nullable (^_Nullable)(NSString *identifier))controlBytes
+                                            error:(NSString *_Nullable *_Nullable)error;
+// What {value} or {bytes} stands for
+- (nullable NSData *)bytesForValue:(id)value;
 - (nullable HeadsetCommand *)queryCommand;
 - (nullable HeadsetCommand *)actionCommand;
 // The value an answer to the query carries; nil (with *error, a parseMismatch) when it carries none the control knows

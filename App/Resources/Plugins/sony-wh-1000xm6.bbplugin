@@ -1,0 +1,819 @@
+{
+  "format": 3,
+  "requires": [
+    "controls",
+    "toggle",
+    "choice",
+    "slider",
+    "query",
+    "controlBytes",
+    "framing.sony-mdr",
+    "optionFirst"
+  ],
+  "id": "app.bluebloom.sony-wh-1000xm6",
+  "version": "1.1.0",
+  "name": "Sony WH-1000XM6",
+  "description": "Listening modes, ambient level, equalizer and more on the WH-1000XM6. Sony's protocol as documented by SonyHub (MIT, github.com/gst537/SonyHub).",
+  "author": "Blue Bloom, after SonyHub by gst537",
+  "homepage": "https://github.com/gst537/SonyHub",
+  "match": [
+    {
+      "name": "*WH-1000XM6*"
+    }
+  ],
+  "transport": {
+    "type": "rfcomm",
+    "service": "956C7B26-D49A-4BA8-B03F-B17D393CB6E2",
+    "framing": "sony-mdr"
+  },
+  "controls": [
+    {
+      "id": "listening-mode",
+      "type": "choice",
+      "name": "Listening Mode",
+      "icon": "ear",
+      "prominent": true,
+      "provides": "sony.listening-mode",
+      "options": [
+        {
+          "value": "off",
+          "label": "Off",
+          "icon": "person.fill",
+          "bytes": "00 00"
+        },
+        {
+          "value": "ambient",
+          "label": "Ambient Sound",
+          "icon": "person.and.background.dotted",
+          "bytes": "01 01"
+        },
+        {
+          "value": "nc",
+          "label": "Noise Cancelling",
+          "icon": "person.crop.circle",
+          "bytes": "01 00"
+        }
+      ],
+      "set": {
+        "body": "68 19 01 {bytes} {control:voice|00} {control:ambient-level|0A}"
+      },
+      "query": {
+        "body": "66 19",
+        "reply": {
+          "match": "67 19 01",
+          "timeout": 0.8,
+          "field": {
+            "offset": 3,
+            "type": "u16be",
+            "map": {
+              "0": "off",
+              "1": "off",
+              "256": "nc",
+              "257": "ambient"
+            }
+          }
+        }
+      },
+      "readback": "afterSet",
+      "refreshControls": [
+        "ambient-level",
+        "voice"
+      ]
+    },
+    {
+      "id": "ambient-level",
+      "type": "slider",
+      "name": "Ambient Level",
+      "icon": "person.and.background.dotted",
+      "prominent": true,
+      "under": {
+        "control": "listening-mode",
+        "value": "ambient"
+      },
+      "provides": "sony.ambient-level",
+      "min": 1,
+      "max": 20,
+      "encode": {
+        "type": "u8"
+      },
+      "set": {
+        "body": "68 19 01 01 01 {control:voice|00} {value}"
+      },
+      "query": {
+        "body": "66 19",
+        "reply": {
+          "match": "67 19 01",
+          "timeout": 0.8,
+          "field": {
+            "offset": 6
+          }
+        }
+      },
+      "readback": "afterSet",
+      "refreshControls": [
+        "listening-mode"
+      ]
+    },
+    {
+      "id": "voice",
+      "type": "toggle",
+      "name": "Focus on Voice",
+      "icon": "waveform.and.person.filled",
+      "prominent": true,
+      "under": {
+        "control": "listening-mode",
+        "value": "ambient"
+      },
+      "provides": "sony.voice",
+      "on": "01",
+      "off": "00",
+      "set": {
+        "body": "68 19 01 01 01 {bytes} {control:ambient-level|0A}"
+      },
+      "query": {
+        "body": "66 19",
+        "reply": {
+          "match": "67 19 01",
+          "timeout": 0.8,
+          "field": {
+            "offset": 5
+          }
+        }
+      },
+      "readback": "afterSet",
+      "refreshControls": [
+        "listening-mode"
+      ]
+    },
+    {
+      "id": "background-music",
+      "type": "choice",
+      "name": "Background Music",
+      "icon": "music.note.house",
+      "provides": "sony.background-music",
+      "options": [
+        {
+          "value": "off",
+          "label": "Off",
+          "icon": "person.fill",
+          "bytes": "01 01"
+        },
+        {
+          "value": "my-room",
+          "label": "My Room",
+          "icon": "bed.double",
+          "bytes": "00 00",
+          "first": "E8 04 01"
+        },
+        {
+          "value": "living-room",
+          "label": "Living Room",
+          "icon": "sofa",
+          "bytes": "00 01",
+          "first": "E8 04 01"
+        },
+        {
+          "value": "cafe",
+          "label": "Café",
+          "icon": "cup.and.saucer",
+          "bytes": "00 02",
+          "first": "E8 04 01"
+        }
+      ],
+      "set": {
+        "body": "E8 09 {bytes}"
+      },
+      "query": {
+        "body": "E6 09",
+        "reply": {
+          "match": "E7 09",
+          "timeout": 0.8,
+          "field": {
+            "offset": 2,
+            "type": "u16be",
+            "map": {
+              "256": "off",
+              "257": "off",
+              "258": "off",
+              "0": "my-room",
+              "1": "living-room",
+              "2": "cafe"
+            }
+          }
+        }
+      },
+      "readback": "afterSet",
+      "refreshControls": [
+        "cinema"
+      ]
+    },
+    {
+      "id": "cinema",
+      "type": "toggle",
+      "name": "Cinema",
+      "icon": "theatermasks",
+      "provides": "sony.cinema",
+      "options": [
+        {
+          "value": "off",
+          "bytes": "01"
+        },
+        {
+          "value": "on",
+          "bytes": "00",
+          "first": "E8 09 01 01"
+        }
+      ],
+      "set": {
+        "body": "E8 04 {bytes}"
+      },
+      "query": {
+        "body": "E6 04",
+        "reply": {
+          "match": "E7 04",
+          "timeout": 0.8,
+          "field": {
+            "offset": 2,
+            "map": {
+              "0": "on",
+              "1": "off"
+            }
+          }
+        }
+      },
+      "readback": "afterSet",
+      "refreshControls": [
+        "background-music"
+      ]
+    },
+    {
+      "id": "speak-to-chat",
+      "type": "toggle",
+      "name": "Speak-to-Chat",
+      "icon": "person.wave.2.fill",
+      "prominent": true,
+      "provides": "sony.speak-to-chat",
+      "on": "00",
+      "off": "01",
+      "set": {
+        "body": "F8 0C {bytes} 01"
+      },
+      "query": {
+        "body": "F6 0C",
+        "reply": {
+          "match": "F7 0C",
+          "timeout": 0.8,
+          "field": {
+            "offset": 2,
+            "map": {
+              "0": "on",
+              "1": "off"
+            }
+          }
+        }
+      },
+      "readback": "afterSet"
+    },
+    {
+      "id": "sound-quality",
+      "type": "toggle",
+      "name": "Prioritize Sound Quality",
+      "icon": "waveform",
+      "provides": "audio.sound-quality",
+      "on": "00",
+      "off": "01",
+      "set": {
+        "body": "E8 00 {bytes}"
+      },
+      "query": {
+        "body": "E6 00",
+        "reply": {
+          "match": "E7 00",
+          "timeout": 0.8,
+          "field": {
+            "offset": 2,
+            "map": {
+              "0": "on",
+              "1": "off"
+            }
+          }
+        }
+      },
+      "readback": "afterSet"
+    },
+    {
+      "id": "dsee",
+      "type": "toggle",
+      "name": "DSEE Upscaling",
+      "icon": "sparkles",
+      "provides": "sony.dsee",
+      "on": "01",
+      "off": "00",
+      "set": {
+        "body": "E8 01 {bytes}"
+      },
+      "query": {
+        "body": "E6 01",
+        "reply": {
+          "match": "E7 01",
+          "timeout": 0.8,
+          "field": {
+            "offset": 2
+          }
+        }
+      },
+      "readback": "afterSet"
+    },
+    {
+      "id": "equalizer",
+      "type": "choice",
+      "name": "Equalizer",
+      "icon": "slider.vertical.3",
+      "provides": "sony.equalizer",
+      "options": [
+        {
+          "value": "off",
+          "label": "Off",
+          "bytes": "00"
+        },
+        {
+          "value": "bright",
+          "label": "Bright",
+          "bytes": "10"
+        },
+        {
+          "value": "excited",
+          "label": "Excited",
+          "bytes": "11"
+        },
+        {
+          "value": "mellow",
+          "label": "Mellow",
+          "bytes": "12"
+        },
+        {
+          "value": "relaxed",
+          "label": "Relaxed",
+          "bytes": "13"
+        },
+        {
+          "value": "vocal",
+          "label": "Vocal",
+          "bytes": "14"
+        },
+        {
+          "value": "treble",
+          "label": "Treble Boost",
+          "bytes": "15"
+        },
+        {
+          "value": "bass",
+          "label": "Bass Boost",
+          "bytes": "16"
+        },
+        {
+          "value": "speech",
+          "label": "Speech",
+          "bytes": "17"
+        },
+        {
+          "value": "custom",
+          "label": "Custom",
+          "bytes": "A0"
+        }
+      ],
+      "set": {
+        "body": "58 04 {bytes} 00"
+      },
+      "query": {
+        "body": "56 04",
+        "reply": {
+          "match": "57 04",
+          "timeout": 0.8,
+          "field": {
+            "offset": 2
+          }
+        }
+      },
+      "readback": "afterSet",
+      "refreshControls": [
+        "eq-1",
+        "eq-2",
+        "eq-3",
+        "eq-4",
+        "eq-5",
+        "eq-6",
+        "eq-7",
+        "eq-8",
+        "eq-9",
+        "eq-10"
+      ]
+    },
+    {
+      "id": "eq-1",
+      "type": "slider",
+      "name": "31 Hz",
+      "group": "equalizer",
+      "under": {
+        "control": "equalizer",
+        "value": "custom"
+      },
+      "min": -6,
+      "max": 6,
+      "encode": {
+        "type": "u8",
+        "offset": 6
+      },
+      "set": {
+        "body": "58 04 A0 0A {value} {control:eq-2|06} {control:eq-3|06} {control:eq-4|06} {control:eq-5|06} {control:eq-6|06} {control:eq-7|06} {control:eq-8|06} {control:eq-9|06} {control:eq-10|06}"
+      },
+      "query": {
+        "body": "56 04",
+        "reply": {
+          "match": "57 04",
+          "timeout": 0.8,
+          "field": {
+            "offset": 4,
+            "valueOffset": -6
+          }
+        }
+      },
+      "refreshControls": [
+        "equalizer"
+      ]
+    },
+    {
+      "id": "eq-2",
+      "type": "slider",
+      "name": "63 Hz",
+      "group": "equalizer",
+      "under": {
+        "control": "equalizer",
+        "value": "custom"
+      },
+      "min": -6,
+      "max": 6,
+      "encode": {
+        "type": "u8",
+        "offset": 6
+      },
+      "set": {
+        "body": "58 04 A0 0A {control:eq-1|06} {value} {control:eq-3|06} {control:eq-4|06} {control:eq-5|06} {control:eq-6|06} {control:eq-7|06} {control:eq-8|06} {control:eq-9|06} {control:eq-10|06}"
+      },
+      "query": {
+        "body": "56 04",
+        "reply": {
+          "match": "57 04",
+          "timeout": 0.8,
+          "field": {
+            "offset": 5,
+            "valueOffset": -6
+          }
+        }
+      },
+      "refreshControls": [
+        "equalizer"
+      ]
+    },
+    {
+      "id": "eq-3",
+      "type": "slider",
+      "name": "125 Hz",
+      "group": "equalizer",
+      "under": {
+        "control": "equalizer",
+        "value": "custom"
+      },
+      "min": -6,
+      "max": 6,
+      "encode": {
+        "type": "u8",
+        "offset": 6
+      },
+      "set": {
+        "body": "58 04 A0 0A {control:eq-1|06} {control:eq-2|06} {value} {control:eq-4|06} {control:eq-5|06} {control:eq-6|06} {control:eq-7|06} {control:eq-8|06} {control:eq-9|06} {control:eq-10|06}"
+      },
+      "query": {
+        "body": "56 04",
+        "reply": {
+          "match": "57 04",
+          "timeout": 0.8,
+          "field": {
+            "offset": 6,
+            "valueOffset": -6
+          }
+        }
+      },
+      "refreshControls": [
+        "equalizer"
+      ]
+    },
+    {
+      "id": "eq-4",
+      "type": "slider",
+      "name": "250 Hz",
+      "group": "equalizer",
+      "under": {
+        "control": "equalizer",
+        "value": "custom"
+      },
+      "min": -6,
+      "max": 6,
+      "encode": {
+        "type": "u8",
+        "offset": 6
+      },
+      "set": {
+        "body": "58 04 A0 0A {control:eq-1|06} {control:eq-2|06} {control:eq-3|06} {value} {control:eq-5|06} {control:eq-6|06} {control:eq-7|06} {control:eq-8|06} {control:eq-9|06} {control:eq-10|06}"
+      },
+      "query": {
+        "body": "56 04",
+        "reply": {
+          "match": "57 04",
+          "timeout": 0.8,
+          "field": {
+            "offset": 7,
+            "valueOffset": -6
+          }
+        }
+      },
+      "refreshControls": [
+        "equalizer"
+      ]
+    },
+    {
+      "id": "eq-5",
+      "type": "slider",
+      "name": "500 Hz",
+      "group": "equalizer",
+      "under": {
+        "control": "equalizer",
+        "value": "custom"
+      },
+      "min": -6,
+      "max": 6,
+      "encode": {
+        "type": "u8",
+        "offset": 6
+      },
+      "set": {
+        "body": "58 04 A0 0A {control:eq-1|06} {control:eq-2|06} {control:eq-3|06} {control:eq-4|06} {value} {control:eq-6|06} {control:eq-7|06} {control:eq-8|06} {control:eq-9|06} {control:eq-10|06}"
+      },
+      "query": {
+        "body": "56 04",
+        "reply": {
+          "match": "57 04",
+          "timeout": 0.8,
+          "field": {
+            "offset": 8,
+            "valueOffset": -6
+          }
+        }
+      },
+      "refreshControls": [
+        "equalizer"
+      ]
+    },
+    {
+      "id": "eq-6",
+      "type": "slider",
+      "name": "1 kHz",
+      "group": "equalizer",
+      "under": {
+        "control": "equalizer",
+        "value": "custom"
+      },
+      "min": -6,
+      "max": 6,
+      "encode": {
+        "type": "u8",
+        "offset": 6
+      },
+      "set": {
+        "body": "58 04 A0 0A {control:eq-1|06} {control:eq-2|06} {control:eq-3|06} {control:eq-4|06} {control:eq-5|06} {value} {control:eq-7|06} {control:eq-8|06} {control:eq-9|06} {control:eq-10|06}"
+      },
+      "query": {
+        "body": "56 04",
+        "reply": {
+          "match": "57 04",
+          "timeout": 0.8,
+          "field": {
+            "offset": 9,
+            "valueOffset": -6
+          }
+        }
+      },
+      "refreshControls": [
+        "equalizer"
+      ]
+    },
+    {
+      "id": "eq-7",
+      "type": "slider",
+      "name": "2 kHz",
+      "group": "equalizer",
+      "under": {
+        "control": "equalizer",
+        "value": "custom"
+      },
+      "min": -6,
+      "max": 6,
+      "encode": {
+        "type": "u8",
+        "offset": 6
+      },
+      "set": {
+        "body": "58 04 A0 0A {control:eq-1|06} {control:eq-2|06} {control:eq-3|06} {control:eq-4|06} {control:eq-5|06} {control:eq-6|06} {value} {control:eq-8|06} {control:eq-9|06} {control:eq-10|06}"
+      },
+      "query": {
+        "body": "56 04",
+        "reply": {
+          "match": "57 04",
+          "timeout": 0.8,
+          "field": {
+            "offset": 10,
+            "valueOffset": -6
+          }
+        }
+      },
+      "refreshControls": [
+        "equalizer"
+      ]
+    },
+    {
+      "id": "eq-8",
+      "type": "slider",
+      "name": "4 kHz",
+      "group": "equalizer",
+      "under": {
+        "control": "equalizer",
+        "value": "custom"
+      },
+      "min": -6,
+      "max": 6,
+      "encode": {
+        "type": "u8",
+        "offset": 6
+      },
+      "set": {
+        "body": "58 04 A0 0A {control:eq-1|06} {control:eq-2|06} {control:eq-3|06} {control:eq-4|06} {control:eq-5|06} {control:eq-6|06} {control:eq-7|06} {value} {control:eq-9|06} {control:eq-10|06}"
+      },
+      "query": {
+        "body": "56 04",
+        "reply": {
+          "match": "57 04",
+          "timeout": 0.8,
+          "field": {
+            "offset": 11,
+            "valueOffset": -6
+          }
+        }
+      },
+      "refreshControls": [
+        "equalizer"
+      ]
+    },
+    {
+      "id": "eq-9",
+      "type": "slider",
+      "name": "8 kHz",
+      "group": "equalizer",
+      "under": {
+        "control": "equalizer",
+        "value": "custom"
+      },
+      "min": -6,
+      "max": 6,
+      "encode": {
+        "type": "u8",
+        "offset": 6
+      },
+      "set": {
+        "body": "58 04 A0 0A {control:eq-1|06} {control:eq-2|06} {control:eq-3|06} {control:eq-4|06} {control:eq-5|06} {control:eq-6|06} {control:eq-7|06} {control:eq-8|06} {value} {control:eq-10|06}"
+      },
+      "query": {
+        "body": "56 04",
+        "reply": {
+          "match": "57 04",
+          "timeout": 0.8,
+          "field": {
+            "offset": 12,
+            "valueOffset": -6
+          }
+        }
+      },
+      "refreshControls": [
+        "equalizer"
+      ]
+    },
+    {
+      "id": "eq-10",
+      "type": "slider",
+      "name": "16 kHz",
+      "group": "equalizer",
+      "under": {
+        "control": "equalizer",
+        "value": "custom"
+      },
+      "min": -6,
+      "max": 6,
+      "encode": {
+        "type": "u8",
+        "offset": 6
+      },
+      "set": {
+        "body": "58 04 A0 0A {control:eq-1|06} {control:eq-2|06} {control:eq-3|06} {control:eq-4|06} {control:eq-5|06} {control:eq-6|06} {control:eq-7|06} {control:eq-8|06} {control:eq-9|06} {value}"
+      },
+      "query": {
+        "body": "56 04",
+        "reply": {
+          "match": "57 04",
+          "timeout": 0.8,
+          "field": {
+            "offset": 13,
+            "valueOffset": -6
+          }
+        }
+      },
+      "refreshControls": [
+        "equalizer"
+      ]
+    },
+    {
+      "id": "auto-power-off",
+      "type": "choice",
+      "name": "Turn Off Automatically",
+      "icon": "power",
+      "provides": "sony.auto-power-off",
+      "options": [
+        {
+          "value": "never",
+          "label": "Never",
+          "bytes": "11 00"
+        },
+        {
+          "value": "5min",
+          "label": "After 5 Minutes",
+          "bytes": "00 00"
+        },
+        {
+          "value": "30min",
+          "label": "After 30 Minutes",
+          "bytes": "01 01"
+        },
+        {
+          "value": "1h",
+          "label": "After 1 Hour",
+          "bytes": "02 02"
+        },
+        {
+          "value": "3h",
+          "label": "After 3 Hours",
+          "bytes": "03 03"
+        },
+        {
+          "value": "taken-off",
+          "label": "When Taken Off",
+          "bytes": "10 00"
+        }
+      ],
+      "set": {
+        "body": "28 05 {bytes}"
+      },
+      "query": {
+        "body": "26 05",
+        "reply": {
+          "match": "27 05",
+          "timeout": 0.8,
+          "field": {
+            "offset": 2,
+            "type": "u16be"
+          }
+        }
+      },
+      "readback": "afterSet"
+    },
+    {
+      "id": "battery",
+      "type": "slider",
+      "name": "Battery",
+      "provides": "battery.main",
+      "min": 0,
+      "max": 100,
+      "unit": "%",
+      "encode": {
+        "type": "u8"
+      },
+      "query": {
+        "body": "22 00",
+        "reply": {
+          "match": "23 00",
+          "timeout": 0.8,
+          "field": {
+            "offset": 2
+          }
+        }
+      }
+    }
+  ]
+}

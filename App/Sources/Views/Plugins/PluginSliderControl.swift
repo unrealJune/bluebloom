@@ -7,6 +7,8 @@ import SwiftUI
 struct PluginSliderControl: View {
     let control: HeadsetControl
     let state: HeadsetControlState
+    // Without its name, as the pill with its symbol on the thumb (under the option it belongs to)
+    var symbols = false
     let onSetValue: (Any) -> Void
     // While dragging: the value under the thumb, not sent yet
     @State private var draft: Double?
@@ -22,22 +24,41 @@ struct PluginSliderControl: View {
                     stepper
                 }
             } else {
-                VStack(alignment: .leading, spacing: 4) {
-                    PluginControlLabel(control: control, state: state, trailing: figure)
-                    Slider(value: Binding(get: { draft ?? shown ?? control.minimum }, set: { draft = onStep($0) }),
-                           in: control.minimum...max(control.maximum, control.minimum + control.step)) { editing in
-                        guard !editing, let value = draft else { return }
+                if symbols {
+                    MenuPillSlider(value: Binding(get: { draft ?? shown ?? control.minimum }, set: { draft = $0 }),
+                                   range: control.minimum...max(control.maximum, control.minimum + control.step), step: control.step,
+                                   symbol: PluginText.symbolExists(control.icon) ? control.icon : "slider.horizontal.3",
+                                   known: draft != nil || shown != nil) { value in
                         onSetValue(NSNumber(value: value))
                         draft = nil
                     }
-                    .controlSize(.small)
-                    .tint(state.known == .unknown && draft == nil && state.pending == .none ? .secondary : .accentColor)
-                    .labelsHidden()
+                    .help(Text(verbatim: "\(control.name): \(figure)"))
+                    .accessibilityElement()
                     .accessibilityLabel(Text(verbatim: control.name))
                     .accessibilityValue(Text(verbatim: PluginText.stateDescription(state, control: control)))
+                    .accessibilityAdjustableAction { step(by: $0 == .increment ? 1 : -1) }
+                } else {
+                    VStack(alignment: .leading, spacing: 4) {
+                        PluginControlLabel(control: control, state: state, trailing: figure)
+                        slider
+                    }
                 }
             }
         }
+    }
+
+    private var slider: some View {
+        Slider(value: Binding(get: { draft ?? shown ?? control.minimum }, set: { draft = onStep($0) }),
+               in: control.minimum...max(control.maximum, control.minimum + control.step)) { editing in
+            guard !editing, let value = draft else { return }
+            onSetValue(NSNumber(value: value))
+            draft = nil
+        }
+        .controlSize(.small)
+        .tint(state.known == .unknown && draft == nil && state.pending == .none ? .secondary : .accentColor)
+        .labelsHidden()
+        .accessibilityLabel(Text(verbatim: control.name))
+        .accessibilityValue(Text(verbatim: PluginText.stateDescription(state, control: control)))
     }
 
     // The target while writing, otherwise the value known; nil while unknown

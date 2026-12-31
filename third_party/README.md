@@ -10,6 +10,7 @@ The app ships the same information as `ThirdPartyNotices.txt` (Settings › Abou
 | [`liblhdcv5`](liblhdcv5) | C port of the AOSP LHDC V5 encoder | LHDC V5 encoder | Apache License 2.0 (`LICENSE`); FFT under BSD 3-Clause (`LICENSE.kissfft`) | [WillyBilly06/LHDC-V5-Encoder](https://github.com/WillyBilly06/LHDC-V5-Encoder) at `3f9d198` (2026-07-25), ported from AOSP `system/audio/codecs/lhdcv5` at `c77db46` |
 | [`sbc`](sbc) | SBC codec from AOSP `packages/modules/Bluetooth`, Broadcom Corporation | SBC encoder (the decoder is used by tests only) | Apache License 2.0 (`NOTICE`) | AOSP `system/embdrv/sbc` at `745ee92` (2025-03-17) |
 | [`libfreeaptx`](libfreeaptx) | libfreeaptx | aptX and aptX HD encoder | GNU LGPL 2.1 or later (`COPYING`) | [regularhunter/libfreeaptx](https://github.com/regularhunter/libfreeaptx) at `476e2d5` (2026-03-25) |
+| [`sonyhub`](sonyhub) | SonyHub (license only, no files copied) | Sony message framing (`Engine/HeadsetFraming.m`) and the Sony plugins follow its protocol code | MIT License (`LICENSE`) | [gst537/SonyHub](https://github.com/gst537/SonyHub), see `VERSION` |
 
 ## libldac
 

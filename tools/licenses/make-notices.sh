@@ -2,10 +2,10 @@
 # Generate ThirdPartyNotices.txt, the third-party notices shipped with the app: called at build time by third_party_notices in App/BUILD.bazel,
 # with the content taken from each library's own license, NOTICE and VERSION in third_party, so it matches the code actually compiled in.
 # Usage: make-notices.sh <output> LICENSE ldac/LICENSE ldac/NOTICE ldac/VERSION sbc/NOTICE sbc/VERSION freeaptx/COPYING freeaptx/VERSION
-#        lhdcv5/LICENSE.kissfft lhdcv5/VERSION
+#        lhdcv5/LICENSE.kissfft lhdcv5/VERSION sonyhub/LICENSE sonyhub/VERSION
 # The LHDC V5 encoder's LICENSE is the same Apache License 2.0 text as libldac's, so one copy is attached.
 set -euo pipefail
-out=$1 app_license=$2 ldac_license=$3 ldac_notice=$4 ldac_version=$5 sbc_notice=$6 sbc_version=$7 aptx_copying=$8 aptx_version=$9 lhdc_kissfft=${10} lhdc_version=${11}
+out=$1 app_license=$2 ldac_license=$3 ldac_notice=$4 ldac_version=$5 sbc_notice=$6 sbc_version=$7 aptx_copying=$8 aptx_version=$9 lhdc_kissfft=${10} lhdc_version=${11} sonyhub_license=${12} sonyhub_version=${13}
 rule='────────────────────────────────────────────────────────────'
 # Line 1 of VERSION is the library name, commit and date; line 2 (if present) is the source URL of that commit
 source_lines() {
@@ -56,6 +56,12 @@ source_lines() {
     print "Blue Bloom links libfreeaptx statically. The complete source code of libfreeaptx as used in this"
     print "build is part of Blue Bloom's source code (third_party/libfreeaptx); you may modify it and rebuild"
     print "Blue Bloom from that source to use your modified version."
+    print; print $rule
+    print "SonyHub — Sony headphone protocol"
+    source_lines $sonyhub_version
+    print "Blue Bloom's Sony message framing and its plugins for Sony headphones follow SonyHub, under the MIT License:"
+    print
+    cat $sonyhub_license
     print; print $rule
     print "Apache License 2.0"; print
     cat $ldac_license

@@ -1,9 +1,9 @@
-// Pure data-driven Controls card (shared by the menu bar, Snapshot mode, and Plugin Studio preview) plus the thin
-// AppModel-bound HeadsetPluginControlsSection shell.
+// The controls of the headphones' plugins in the menu, driven by data alone (shared by the menu bar, Snapshot mode and the
+// Plugin Studio preview), plus the thin AppModel shell HeadsetPluginControlsSection.
 //
-// Layout: external SectionHeader("Controls") with a lightweight settings icon aligned to HEADPHONES below; inside the
-// Card: optional ~28 pt inline failure notice at the top slot, guidance when unreachable, state controls (folding at 5
-// with a 240 pt scroll cap), and unified button commands at the bottom.
+// Top to bottom: a notice when something failed, guidance when the headphones can't be reached, the prominent controls as
+// sections, the others folded under "More", then the button commands. Controls the headphones don't answer for, while they
+// answer for others, are left out: this model doesn't have them.
 import BlueBloomEngine
 import SwiftUI
 
@@ -20,12 +20,11 @@ struct HeadsetPluginControlsCard: View {
     let reachable: Bool
     let canConnect: Bool
     var startsExpanded: Bool = false
-    var showsHeader: Bool = true
+    // Shown last under "More"
+    var extra: AnyView? = nil
     let actions: PluginControlsActions
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var expanded: Bool
-    @State private var contentHeight: CGFloat = 0
 
     init(
         controls: [HeadsetControl],
@@ -40,7 +39,7 @@ struct HeadsetPluginControlsCard: View {
         reachable: Bool,
         canConnect: Bool,
         startsExpanded: Bool = false,
-        showsHeader: Bool = true,
+        extra: AnyView? = nil,
         actions: PluginControlsActions
     ) {
         self.controls = controls
@@ -55,100 +54,111 @@ struct HeadsetPluginControlsCard: View {
         self.reachable = reachable
         self.canConnect = canConnect
         self.startsExpanded = startsExpanded
-        self.showsHeader = showsHeader
+        self.extra = extra
         self.actions = actions
         _expanded = State(initialValue: startsExpanded)
     }
 
-    static let foldAt = 5
-    static let foldedCount = 3
-    static let maxExpandedHeight: CGFloat = 240
-
     var body: some View {
-        let hasBody = !controls.isEmpty || !buttonCommands.isEmpty
-        if hasBody {
-            VStack(alignment: .leading, spacing: 6) {
-                if showsHeader {
-                    SectionHeader(title: "Controls") {
-                        if let openSettings = actions.openSettings {
-                            Button(action: openSettings) {
-                                Image(systemName: "slider.horizontal.3")
-                                    .font(.system(size: 11))
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 18, height: 14)
-                                    .contentShape(Rectangle())
-                            }
-                            .buttonStyle(.borderless)
-                            .help(Text("Plugin settings"))
-                            .accessibilityLabel(Text("Plugin settings"))
+        if !controls.isEmpty || !buttonCommands.isEmpty {
+            let shown = shownControls
+            let top = shown.filter { $0.underControl == nil }
+            let leading = Self.leading(top)
+            let more = top.filter { control in !leading.contains { $0 === control } }
+            let context = PluginControlsContext(controls: shown, states: states, runningActions: runningActions,
+                                                actionResults: actionResults, actions: actions)
+            VStack(alignment: .leading, spacing: 0) {
+                notices
+                if !controls.isEmpty {
+                    VStack(alignment: .leading, spacing: 0) {
+                        ForEach(Array(leading.enumerated()), id: \.element.key) { index, control in
+                            let section = Self.isSection(control)
+                            // Compact rows follow each other without a line between them
+                            if index > 0, section || Self.isSection(leading[index - 1]) { MenuDivider() }
+                            PluginControlRow(control: control, context: context, section: section)
                         }
-                    }
-                }
-                Card {
-                    if !bannerEvents.isEmpty {
-                        PluginAutoCommandBannerView(
-                            events: bannerEvents,
-                            retryingKeys: retryingBannerKeys,
-                            inline: true,
-                            onRetryAll: { actions.retryAllBannerEvents?() },
-                            onDismissAll: { actions.dismissAllBannerEvents?() },
-                            onOpenDetails: { actions.openSettings?() }
-                        )
-                        Divider()
-                    }
-                    if !controls.isEmpty {
-                        if !available {
-                            guidance
-                        } else if bannerEvents.isEmpty, let readFailure {
-                            PluginControlReadFailureNoticeView(
-                                failure: readFailure,
-                                onRetry: { actions.retryControlReadFailure?() },
-                                onDismiss: { actions.dismissControlReadFailure?() }
-                            )
-                            Divider()
-                        }
-                        Group {
-                            if controls.count >= Self.foldAt, expanded {
-                                ScrollView {
-                                    rows(controls)
-                                        .background(GeometryReader { geometry in
-                                            Color.clear.preference(key: ControlsHeightKey.self, value: geometry.size.height)
-                                        })
-                                }
-                                .frame(height: min(max(contentHeight, 1), Self.maxExpandedHeight))
-                                .onPreferenceChange(ControlsHeightKey.self) { contentHeight = $0 }
-                            } else {
-                                rows(controls.count >= Self.foldAt ? Array(controls.prefix(Self.foldedCount)) : controls)
+                        if !more.isEmpty || extra != nil {
+                            if !leading.isEmpty { MenuDivider() }
+                            MenuDisclosureRow(title: Text("More"), expanded: $expanded) { EmptyView() }
+                            if expanded {
+                                ForEach(more, id: \.key) { PluginControlRow(control: $0, context: context) }
+                                extra
                             }
                         }
-                        .disabled(!available)
-                        .opacity(available ? 1 : 0.45)
-                        if controls.count >= Self.foldAt {
-                            foldButton(hidden: controls.count - Self.foldedCount)
-                        }
                     }
-                    if !buttonCommands.isEmpty {
-                        if !controls.isEmpty {
-                            Divider()
-                        }
-                        PluginCommandButtonsStrip(items: buttonCommands) { command in
-                            actions.runButton?(command)
-                        }
-                    }
+                    .disabled(!available)
+                    .opacity(available ? 1 : 0.45)
                 }
-                .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: expanded)
-                .onDisappear { actions.clearAllErrors() }
+                if !buttonCommands.isEmpty {
+                    if !controls.isEmpty { MenuDivider() }
+                    PluginCommandButtonsStrip(items: buttonCommands) { command in
+                        actions.runButton?(command)
+                    }
+                    .padding(.horizontal, MenuMetrics.gutter)
+                }
             }
+            .onDisappear { actions.clearAllErrors() }
         } else if !bannerEvents.isEmpty {
-            PluginAutoCommandBannerView(
-                events: bannerEvents,
-                retryingKeys: retryingBannerKeys,
-                inline: false,
-                onRetryAll: { actions.retryAllBannerEvents?() },
-                onDismissAll: { actions.dismissAllBannerEvents?() },
-                onOpenDetails: { actions.openSettings?() }
-            )
+            banner
         }
+    }
+
+    // Without those the headphones don't answer for, when the same plugin's others are known
+    private var shownControls: [HeadsetControl] {
+        func known(_ control: HeadsetControl) -> Bool { (states[control.key]?.known ?? .unknown) != .unknown }
+        let answering = Set(controls.filter { $0.canQuery && known($0) }.map(PluginControlsContext.plugin))
+        return controls.filter { control in
+            !control.canQuery || known(control) || states[control.key]?.pending == .writing
+                || !answering.contains(PluginControlsContext.plugin(control))
+        }
+    }
+
+    // Those in view: what the plugin calls prominent; the first few of a plugin that says nothing about it
+    private static func leading(_ controls: [HeadsetControl]) -> [HeadsetControl] {
+        let prominent = controls.filter(\.prominent)
+        if !prominent.isEmpty { return prominent }
+        return controls.count < 5 ? controls : Array(controls.prefix(3))
+    }
+
+    private static func isSection(_ control: HeadsetControl) -> Bool {
+        switch control.kind {
+        case .choice: return control.options.count <= (control.prominent ? 6 : 4)
+        case .toggle: return control.prominent
+        default: return false
+        }
+    }
+
+    @ViewBuilder
+    private var notices: some View {
+        if !bannerEvents.isEmpty {
+            banner
+            MenuDivider()
+        }
+        if !controls.isEmpty {
+            if !available {
+                guidance.padding(.horizontal, MenuMetrics.gutter).padding(.bottom, 8)
+            } else if bannerEvents.isEmpty, let readFailure, !states.values.contains(where: { $0.known == .confirmed }) {
+                PluginControlReadFailureNoticeView(
+                    failure: readFailure,
+                    onRetry: { actions.retryControlReadFailure?() },
+                    onDismiss: { actions.dismissControlReadFailure?() }
+                )
+                .padding(.horizontal, MenuMetrics.gutter)
+                MenuDivider()
+            }
+        }
+    }
+
+    private var banner: some View {
+        PluginAutoCommandBannerView(
+            events: bannerEvents,
+            retryingKeys: retryingBannerKeys,
+            inline: true,
+            onRetryAll: { actions.retryAllBannerEvents?() },
+            onDismissAll: { actions.dismissAllBannerEvents?() },
+            onOpenDetails: { actions.openSettings?() }
+        )
+        .padding(.horizontal, MenuMetrics.gutter)
     }
 
     // Why the controls cannot be used now, and Connect when Blue Bloom can connect the headphones
@@ -165,43 +175,6 @@ struct HeadsetPluginControlsCard: View {
             }
         }
         .font(.system(size: 11))
-    }
-
-    private func rows(_ controls: [HeadsetControl]) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            ForEach(controls, id: \.key) { control in
-                PluginControlRow(
-                    control: control,
-                    state: states[control.key] ?? .unknown(),
-                    isActionRunning: runningActions.contains(control.key),
-                    actionResult: actionResults[control.key],
-                    actions: actions
-                )
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func foldButton(hidden: Int) -> some View {
-        Button {
-            expanded.toggle()
-        } label: {
-            HStack(spacing: 4) {
-                if expanded {
-                    Text("Show less")
-                } else {
-                    Text("\(String(hidden)) more")
-                }
-                Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                    .font(.system(size: 9, weight: .semibold))
-            }
-            .font(.system(size: 11))
-            .foregroundStyle(.secondary)
-            .frame(maxWidth: .infinity)
-            .padding(.top, 2)
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
     }
 }
 
@@ -254,6 +227,7 @@ struct PluginCommandButtonsStrip: View {
 
 // Thin AppModel shell for the live menu bar panel and Snapshot scenes
 struct HeadsetPluginControlsSection: View {
+    var extra: AnyView? = nil
     @Environment(AppModel.self) private var model
     @Environment(\.openSettings) private var openSettings
     var startsExpanded: Bool = false
@@ -273,7 +247,7 @@ struct HeadsetPluginControlsSection: View {
             }
         }()
         HeadsetPluginControlsCard(
-            controls: model.activeControls,
+            controls: model.menuControls,
             buttonCommands: buttonItems,
             bannerEvents: model.visibleHealthEvents.map(PluginBannerEvent.init),
             retryingBannerKeys: model.retryingHealthKeys,
@@ -283,8 +257,10 @@ struct HeadsetPluginControlsSection: View {
             actionResults: model.actionResults,
             available: model.controlsAvailable,
             reachable: reachable,
-            canConnect: model.canConnect,
+            // The headphones' row above offers Connect
+            canConnect: false,
             startsExpanded: startsExpanded,
+            extra: extra,
             actions: PluginControlsActions(
                 setValue: { value, control in model.setControlValue(value, for: control) },
                 runAction: { control in model.runAction(control) },
@@ -306,12 +282,5 @@ struct HeadsetPluginControlsSection: View {
                 dismissControlReadFailure: { model.dismissControlReadFailure() }
             )
         )
-    }
-}
-
-private struct ControlsHeightKey: PreferenceKey {
-    static let defaultValue: CGFloat = 0
-    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
-        value = max(value, nextValue())
     }
 }

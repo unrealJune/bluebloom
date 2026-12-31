@@ -1,4 +1,5 @@
 #import "HeadsetCommands.h"
+#import "HeadsetFraming.h"
 #import "HeadsetControls.h"
 #import "SDPLookup.h"
 #import "BBLog.h"
@@ -42,6 +43,8 @@ static const int kChannelBusy = 913;
 static const NSUInteger kLoggedAnswerBytes = 96;
 // Bytes kept of what the headphones sent since the last send step, for expect steps
 static const NSUInteger kReceivedLimit = 4096;
+// The same with a framing, in messages
+static const NSUInteger kMessageLimit = 64;
 // Timeout of an expect step that gives none, and interval of retries that give none
 static const double kDefaultExpectSeconds = 1;
 static const double kDefaultRetryInterval = 1;
@@ -302,6 +305,7 @@ typedef NS_ENUM(NSInteger, FrameTokenKind) {
     FrameTokenLength,
     FrameTokenChecksum,
     FrameTokenSequence,
+    FrameTokenControl,
 };
 
 typedef struct {
@@ -309,13 +313,18 @@ typedef struct {
     uint8_t byte;
     HeadsetIntegerType lengthType;
     HeadsetChecksum checksum;
+    uint8_t reference;   // Of a control: its place in the template's references
 } FrameToken;
+
+@implementation HeadsetControlReference
+@end
 
 @implementation HeadsetFrameTemplate {
     NSData *_tokens;   // FrameToken values
     HeadsetLengthCovers _covers;
     NSInteger _adjust;
     NSUInteger _checksumFrom;
+    NSArray<HeadsetControlReference *> *_references;
 }
 
 - (id)copyWithZone:(NSZone *)zone {
@@ -324,9 +333,12 @@ typedef struct {
 
 static int HexDigit(unichar c);
 
+// {control:…} in one body: enough for every band of a ten-band equalizer
+static const NSUInteger kMaxControlReferences = 16;
+
 // The words of a template into tokens; nil (with *error) when a word is not two hexadecimal digits per byte or an allowed
 // placeholder
-static NSData *FrameTokens(NSString *text, BOOL layout, NSString **error) {
+static NSData *FrameTokens(NSString *text, BOOL layout, NSMutableArray<HeadsetControlReference *> *references, NSString **error) {
     NSMutableData *tokens = [NSMutableData data];
     NSCharacterSet *separators = [NSCharacterSet characterSetWithCharactersInString:@" \t\n\r,"];
     for (NSString *word in [text componentsSeparatedByCharactersInSet:separators]) {
@@ -342,6 +354,20 @@ static NSData *FrameTokens(NSString *text, BOOL layout, NSString **error) {
             else if (!layout && [inner isEqualToString:@"value"]) token.kind = FrameTokenValue;
             else if (!layout && [inner isEqualToString:@"bytes"]) token.kind = FrameTokenOptionBytes;
             else if ([inner isEqualToString:@"seq:u8"]) token.kind = FrameTokenSequence;
+            else if (!layout && [inner hasPrefix:@"control:"]) {
+                NSArray<NSString *> *parts = [[inner substringFromIndex:8] componentsSeparatedByString:@"|"];
+                NSData *otherwise = parts.count == 2 ? [HeadsetCommand dataFromHex:parts[1]] : nil;
+                if (!parts[0].length || !otherwise || otherwise.length > 8 || references.count >= kMaxControlReferences) {
+                    if (error) *error = [NSString stringWithFormat:@"\"%@\": a control's bytes are written {control:<id>|<bytes when its value is not known>}", word];
+                    return nil;
+                }
+                HeadsetControlReference *reference = [HeadsetControlReference new];
+                reference.identifier = parts[0];
+                reference.otherwise = otherwise;
+                token.kind = FrameTokenControl;
+                token.reference = (uint8_t)references.count;
+                [references addObject:reference];
+            }
             else if (layout && [inner hasPrefix:@"len:"]) {
                 HeadsetIntegerType type;
                 if (![HeadsetBytes getIntegerType:&type named:[inner substringFromIndex:4]] || IsSigned(type)) {
@@ -384,15 +410,16 @@ static NSData *FrameTokens(NSString *text, BOOL layout, NSString **error) {
     return tokens;
 }
 
-- (instancetype)initWithName:(NSString *)name layout:(BOOL)layout tokens:(NSData *)tokens text:(NSString *)text {
+- (instancetype)initWithName:(NSString *)name layout:(BOOL)layout tokens:(NSData *)tokens references:(NSArray<HeadsetControlReference *> *)references text:(NSString *)text {
     if ((self = [super init])) {
         _name = [name copy];
         _isLayout = layout;
         _tokens = tokens;
+        _references = [references copy] ?: @[];
         _text = [text copy];
         const FrameToken *list = tokens.bytes;
         for (NSUInteger i = 0; i < tokens.length / sizeof(FrameToken); i++) {
-            if (list[i].kind != FrameTokenByte) _placeholderCount++;
+            if (list[i].kind != FrameTokenByte && list[i].kind != FrameTokenControl) _placeholderCount++;
             if (list[i].kind == FrameTokenSequence) _usesSequence = YES;
             if (list[i].kind == FrameTokenValue) _usesValue = YES;
             if (list[i].kind == FrameTokenOptionBytes) _usesOptionBytes = YES;
@@ -401,7 +428,7 @@ static NSData *FrameTokens(NSString *text, BOOL layout, NSString **error) {
     return self;
 }
 
-static NSString *NormalizedText(NSData *tokens) {
+static NSString *NormalizedText(NSData *tokens, NSArray<HeadsetControlReference *> *references) {
     NSMutableArray<NSString *> *words = [NSMutableArray array];
     const FrameToken *list = tokens.bytes;
     for (NSUInteger i = 0; i < tokens.length / sizeof(FrameToken); i++) {
@@ -411,6 +438,12 @@ static NSString *NormalizedText(NSData *tokens) {
             case FrameTokenValue: [words addObject:@"{value}"]; break;
             case FrameTokenOptionBytes: [words addObject:@"{bytes}"]; break;
             case FrameTokenSequence: [words addObject:@"{seq:u8}"]; break;
+            case FrameTokenControl: {
+                HeadsetControlReference *reference = references[list[i].reference];
+                [words addObject:[NSString stringWithFormat:@"{control:%@|%@}", reference.identifier,
+                                  [[HeadsetCommand hexFromData:reference.otherwise] stringByReplacingOccurrencesOfString:@" " withString:@""]]];
+                break;
+            }
             case FrameTokenLength: [words addObject:[NSString stringWithFormat:@"{len:%@}", [HeadsetBytes nameOfIntegerType:list[i].lengthType]]]; break;
             case FrameTokenChecksum: [words addObject:[NSString stringWithFormat:@"{crc:%@}", [HeadsetBytes nameOfChecksum:list[i].checksum]]]; break;
         }
@@ -446,7 +479,7 @@ static BOOL IsJSONNumber(id value) {
         return nil;
     }
     NSString *problem = nil;
-    NSData *tokens = FrameTokens(text, YES, &problem);
+    NSData *tokens = FrameTokens(text, YES, nil, &problem);
     if (!tokens) {
         if (error) *error = [NSString stringWithFormat:@"%@: %@", where, problem];
         return nil;
@@ -464,7 +497,7 @@ static BOOL IsJSONNumber(id value) {
                              where, (unsigned long)HeadsetFrameMaxPlaceholders];
         return nil;
     }
-    HeadsetFrameTemplate *template = [[HeadsetFrameTemplate alloc] initWithName:name layout:YES tokens:tokens text:NormalizedText(tokens)];
+    HeadsetFrameTemplate *template = [[HeadsetFrameTemplate alloc] initWithName:name layout:YES tokens:tokens references:nil text:NormalizedText(tokens, nil)];
     id len = value[@"len"], crc = value[@"crc"];
     if (len) {
         id covers = [len isKindOfClass:NSDictionary.class] ? len[@"covers"] : nil;
@@ -492,17 +525,36 @@ static BOOL IsJSONNumber(id value) {
 
 + (instancetype)bodyFromText:(NSString *)text error:(NSString **)error {
     NSString *problem = nil;
-    NSData *tokens = [text isKindOfClass:NSString.class] ? FrameTokens(text, NO, &problem) : nil;
+    NSMutableArray<HeadsetControlReference *> *references = [NSMutableArray array];
+    NSData *tokens = [text isKindOfClass:NSString.class] ? FrameTokens(text, NO, references, &problem) : nil;
     if (!tokens || !tokens.length) {
         if (error) *error = problem ?: @"is not hexadecimal bytes with placeholders";
         return nil;
     }
-    HeadsetFrameTemplate *template = [[HeadsetFrameTemplate alloc] initWithName:@"" layout:NO tokens:tokens text:NormalizedText(tokens)];
+    HeadsetFrameTemplate *template = [[HeadsetFrameTemplate alloc] initWithName:@"" layout:NO tokens:tokens references:references
+                                                                       text:NormalizedText(tokens, references)];
     if (template.placeholderCount > HeadsetFrameMaxPlaceholders) {
         if (error) *error = [NSString stringWithFormat:@"has more than %lu placeholders", (unsigned long)HeadsetFrameMaxPlaceholders];
         return nil;
     }
     return template;
+}
+
+- (NSArray<HeadsetControlReference *> *)controlReferences {
+    return _references;
+}
+
+- (HeadsetFrameTemplate *)templateWithControlBytes:(NSData *(^)(NSString *))controlBytes {
+    if (!_references.count || !controlBytes) return self;
+    NSMutableArray<HeadsetControlReference *> *known = [NSMutableArray array];
+    for (HeadsetControlReference *reference in _references) {
+        HeadsetControlReference *filled = [HeadsetControlReference new];
+        filled.identifier = reference.identifier;
+        NSData *bytes = controlBytes(reference.identifier);
+        filled.otherwise = bytes.length ? bytes : reference.otherwise;
+        [known addObject:filled];
+    }
+    return [[HeadsetFrameTemplate alloc] initWithName:_name layout:_isLayout tokens:_tokens references:known text:NormalizedText(_tokens, known)];
 }
 
 - (NSData *)bytesWithBody:(NSData *)body value:(NSData *)value optionBytes:(NSData *)optionBytes sequence:(uint8_t)sequence error:(NSString **)error {
@@ -516,6 +568,7 @@ static BOOL IsJSONNumber(id value) {
         switch (token.kind) {
             case FrameTokenByte: [frame appendBytes:&token.byte length:1]; break;
             case FrameTokenSequence: [frame appendBytes:&sequence length:1]; break;
+            case FrameTokenControl: [frame appendData:_references[token.reference].otherwise]; break;
             case FrameTokenBody:
             case FrameTokenValue:
             case FrameTokenOptionBytes: {
@@ -930,6 +983,7 @@ static BOOL PatternMatchesAt(const uint16_t *tokens, NSUInteger count, const uin
     copy.trigger = _trigger;
     copy.channel = _channel;
     copy.serviceUUID = _serviceUUID;
+    copy.framing = _framing;
     copy.steps = [[NSArray alloc] initWithArray:_steps copyItems:YES];
     copy.afterwards = _afterwards;
     copy.condition = _condition;
@@ -963,7 +1017,8 @@ static BOOL PatternMatchesAt(const uint16_t *tokens, NSUInteger count, const uin
 }
 
 - (BOOL)sameActionAs:(HeadsetCommand *)other {
-    if (_channel != other.channel || ![(_serviceUUID ?: @"") isEqualToString:other.serviceUUID ?: @""] || _steps.count != other.steps.count) return NO;
+    if (_channel != other.channel || ![(_serviceUUID ?: @"") isEqualToString:other.serviceUUID ?: @""] ||
+        ![(_framing ?: @"") isEqualToString:other.framing ?: @""] || _steps.count != other.steps.count) return NO;
     for (NSUInteger i = 0; i < _steps.count; i++) {
         HeadsetCommandStep *a = _steps[i], *b = other.steps[i];
         if (a.kind != b.kind || a.seconds != b.seconds || a.continueOnFail != b.continueOnFail) return NO;
@@ -1100,6 +1155,12 @@ static NSArray<NSString *> *TriggerNames(void) {
 #pragma mark Controls
 
 @implementation HeadsetControlOption
+
+- (instancetype)init {
+    if ((self = [super init])) _icon = @"";
+    return self;
+}
+
 @end
 
 @implementation HeadsetValueEncoding
@@ -1191,6 +1252,7 @@ static NSArray<NSString *> *TriggerNames(void) {
         _name = @"";
         _icon = @"";
         _provides = @"";
+        _group = @"";
         _confirm = @"";
         _options = @[];
         _step = 1;
@@ -1275,11 +1337,22 @@ static NSArray<NSString *> *TriggerNames(void) {
     command.trigger = HeadsetCommandTriggerButton;
     command.channel = _channel;
     command.serviceUUID = _serviceUUID;
+    command.framing = _framing;
     command.steps = steps;
     return command;
 }
 
+- (NSData *)bytesForValue:(id)value {
+    id normalized = [self normalizedValue:value];
+    if (!normalized) return nil;
+    return self.isNumeric ? [_encoding bytesForValue:[normalized doubleValue]] : [self optionWithValue:normalized].bytes;
+}
+
 - (HeadsetCommand *)writeCommandForValue:(id)value error:(NSString **)error {
+    return [self writeCommandForValue:value controlBytes:nil error:error];
+}
+
+- (HeadsetCommand *)writeCommandForValue:(id)value controlBytes:(NSData *(^)(NSString *))controlBytes error:(NSString **)error {
     if (!_write) {
         if (error) *error = [NSString stringWithFormat:@"control \"%@\" cannot be written", _identifier];
         return nil;
@@ -1299,10 +1372,13 @@ static NSArray<NSString *> *TriggerNames(void) {
     } else {
         optionBytes = [self optionWithValue:normalized].bytes;
     }
-    HeadsetFrameRecipe *recipe = [[HeadsetFrameRecipe alloc] initWithLayout:_write.layout body:_write.body value:valueBytes optionBytes:optionBytes];
+    HeadsetFrameRecipe *recipe = [[HeadsetFrameRecipe alloc] initWithLayout:_write.layout body:[_write.body templateWithControlBytes:controlBytes]
+                                                                    value:valueBytes optionBytes:optionBytes];
     HeadsetCommandStep *send = [HeadsetCommandStep sendStepWithRecipe:recipe error:error];
     if (!send) return nil;
     NSMutableArray<HeadsetCommandStep *> *steps = [NSMutableArray arrayWithObject:send];
+    NSData *first = self.isNumeric ? nil : [self optionWithValue:normalized].first;
+    if (first) [steps insertObject:[HeadsetCommandStep sendStep:first] atIndex:0];
     if (_write.ackPattern.length) {
         HeadsetCommandStep *ack = [HeadsetCommandStep expectStep:_write.ackPattern timeout:_write.timeout continueOnFail:NO];
         ack.nackPattern = _write.nackPattern;
@@ -1416,7 +1492,9 @@ static BOOL NameFits(NSString *pattern, NSString *name);
 + (NSArray<NSString *> *)knownCapabilities {
     NSMutableArray<NSString *> *names = [@[@"controls", @"frames", @"toggle", @"choice", @"slider", @"stepper", @"action", @"query", @"sequence",
                                            @"importance", @"backoff", @"linkReady", @"reconnected", @"nack"] mutableCopy];
+    [names addObjectsFromArray:@[@"controlBytes", @"optionFirst"]];
     for (NSString *checksum in ChecksumNames()) [names addObject:[@"checksum." stringByAppendingString:checksum]];
+    for (NSString *framing in HeadsetFramedChannel.knownFramings) [names addObject:[@"framing." stringByAppendingString:framing]];
     return names;
 }
 
@@ -1428,6 +1506,9 @@ static BOOL NameFits(NSString *pattern, NSString *name);
     for (HeadsetControl *control in _controls) {
         [used addObject:[HeadsetControl nameOfKind:control.kind]];
         if (control.query) [used addObject:@"query"];
+        if (control.framing) [used addObject:[@"framing." stringByAppendingString:control.framing]];
+        if (control.write.body.controlReferences.count) [used addObject:@"controlBytes"];
+        for (HeadsetControlOption *option in control.options) if (option.first) [used addObject:@"optionFirst"];
         if (control.write.nackPattern.length || control.query.nackPattern.length) [used addObject:@"nack"];
         for (HeadsetFrameTemplate *template in @[control.write.body ?: (id)NSNull.null, control.query.body ?: (id)NSNull.null]) {
             if ([template isKindOfClass:HeadsetFrameTemplate.class] && template.usesSequence) [used addObject:@"sequence"];
@@ -1437,6 +1518,7 @@ static BOOL NameFits(NSString *pattern, NSString *name);
     for (HeadsetCommand *command in _commands) {
         if (command.importance == HeadsetCommandImportanceCritical) [used addObject:@"importance"];
         if (command.retryBackoff > 0) [used addObject:@"backoff"];
+        if (command.framing) [used addObject:[@"framing." stringByAppendingString:command.framing]];
         if (command.trigger == HeadsetCommandTriggerLinkReady) [used addObject:@"linkReady"];
         if (command.trigger == HeadsetCommandTriggerReconnected) [used addObject:@"reconnected"];
         [steps addObjectsFromArray:command.steps];
@@ -1574,8 +1656,13 @@ static BOOL ApplyTransport(id value, HeadsetCommand *command, NSString *where, N
         id type = [value objectForKey:@"type"];
         id service = [value objectForKey:@"service"];
         id channel = [value objectForKey:@"channel"];
+        id framing = [value objectForKey:@"framing"];
         if (type && !([type isKindOfClass:NSString.class] && [type isEqualToString:@"rfcomm"])) {
             problem = refuse(@"has a \"type\" other than \"rfcomm\", the only one this version of Blue Bloom knows");
+        } else if (framing && !([framing isKindOfClass:NSString.class] && [HeadsetFramedChannel.knownFramings containsObject:framing])) {
+            problem = refuse(FORMAT(@"has a \"framing\" other than %@", [HeadsetFramedChannel.knownFramings componentsJoinedByString:@", "]));
+        } else if (framing && !service) {
+            problem = refuse(@"has a \"framing\" without the \"service\" that speaks it");
         } else if (channel && !(IsInteger(channel) && [channel integerValue] >= 1 && [channel integerValue] <= 30)) {
             problem = refuse(@"has a \"channel\" that is not a number from 1 to 30");
         } else if (channel && !service) {
@@ -1591,6 +1678,7 @@ static BOOL ApplyTransport(id value, HeadsetCommand *command, NSString *where, N
             } else {
                 command.channel = channel ? (uint8_t)[channel integerValue] : 0;
                 command.serviceUUID = name;
+                command.framing = framing;
             }
         }
     }
@@ -1788,19 +1876,32 @@ static HeadsetControl *ControlFrom(id item, NSString *where, HeadsetPlugin *plug
     NSString *name = item[@"name"] ? LocalizedText(item[@"name"], languages) : nil;
     if (!name.length) FAIL(FORMAT(@"%@: no \"name\"", where));
     control.name = name;
-    for (NSString *key in @[@"icon", @"provides"]) {
+    for (NSString *key in @[@"icon", @"provides", @"group"]) {
         id value = item[key];
         if (!value) continue;
         if (![value isKindOfClass:NSString.class] || [value length] > 64) FAIL(FORMAT(@"%@: \"%@\" is not a short text", where, key));
         [control setValue:value forKey:key];
     }
+    id prominent = item[@"prominent"];
+    if (prominent && prominent != (id)kCFBooleanTrue && prominent != (id)kCFBooleanFalse) FAIL(FORMAT(@"%@: \"prominent\" is not true or false", where));
+    control.prominent = [prominent boolValue];
+    id under = item[@"under"];
+    if (under) {
+        if (![under isKindOfClass:NSDictionary.class] || ![under[@"control"] isKindOfClass:NSString.class] || ![under[@"value"] isKindOfClass:NSString.class]) {
+            FAIL(FORMAT(@"%@: \"under\" is not an object with a \"control\" and a \"value\"", where));
+        }
+        control.underControl = under[@"control"];
+        control.underValue = under[@"value"];
+    }
     control.channel = defaults.channel;
     control.serviceUUID = defaults.serviceUUID;
+    control.framing = defaults.framing;
     if (item[@"transport"]) {
         HeadsetCommand *own = [HeadsetCommand new];
         if (!ApplyTransport(item[@"transport"], own, FORMAT(@"%@: \"transport\"", where), error)) return nil;
         control.channel = own.channel;
         control.serviceUUID = own.serviceUUID;
+        control.framing = own.framing;
     }
     id refresh = item[@"refreshControls"];
     if (refresh) {
@@ -1862,6 +1963,15 @@ static HeadsetControl *ControlFrom(id item, NSString *where, HeadsetPlugin *plug
             NSData *bytes = [entry[@"bytes"] isKindOfClass:NSString.class] ? [HeadsetCommand dataFromHex:entry[@"bytes"]] : nil;
             if (!bytes) FAIL(FORMAT(@"%@: \"bytes\" is not hexadecimal bytes", here));
             option.bytes = bytes;
+            if (entry[@"icon"]) {
+                if (![entry[@"icon"] isKindOfClass:NSString.class] || [entry[@"icon"] length] > 64) FAIL(FORMAT(@"%@: \"icon\" is not a short text", here));
+                option.icon = entry[@"icon"];
+            }
+            if (entry[@"first"]) {
+                NSData *first = [entry[@"first"] isKindOfClass:NSString.class] ? [HeadsetCommand dataFromHex:entry[@"first"]] : nil;
+                if (!first) FAIL(FORMAT(@"%@: \"first\" is not hexadecimal bytes", here));
+                option.first = first;
+            }
             NSString *label = entry[@"label"] ? LocalizedText(entry[@"label"], languages) : option.value;
             if (!label.length) FAIL(FORMAT(@"%@: \"label\" is not text", here));
             option.label = label;
@@ -2070,6 +2180,15 @@ static HeadsetControl *ControlFrom(id item, NSString *where, HeadsetPlugin *plug
         for (NSUInteger i = 0; i < plugin.controls.count; i++) {
             HeadsetControl *control = plugin.controls[i];
             NSString *where = FORMAT(@"control %lu (\"%@\")", (unsigned long)i + 1, control.identifier);
+            if (control.underControl && ![[plugin controlWithIdentifier:control.underControl] optionWithValue:control.underValue]) {
+                FAIL(FORMAT(@"%@: \"under\" does not name an option of a control of this plugin", where));
+            }
+            for (HeadsetControlReference *reference in control.write.body.controlReferences) {
+                HeadsetControl *named = [plugin controlWithIdentifier:reference.identifier];
+                if (!named || !named.hasState || named == control) {
+                    FAIL(FORMAT(@"%@: {control:%@} does not name another control of this plugin that has a value", where, reference.identifier));
+                }
+            }
             for (NSString *targetID in control.refreshControls) {
                 if ([targetID isEqualToString:control.identifier]) {
                     FAIL(FORMAT(@"%@: \"refreshControls\" cannot include itself (\"%@\")", where, targetID));
@@ -2097,6 +2216,7 @@ static HeadsetControl *ControlFrom(id item, NSString *where, HeadsetPlugin *plug
         command.identifier = FORMAT(@"%@#%lu", identifier, (unsigned long)i);
         command.channel = defaults.channel;
         command.serviceUUID = defaults.serviceUUID;
+        command.framing = defaults.framing;
         if (item[@"transport"] && !ApplyTransport(item[@"transport"], command, FORMAT(@"%@: \"transport\"", where), error)) return nil;
         if (item[@"name"]) {
             NSString *text = LocalizedText(item[@"name"], languages);
@@ -2141,6 +2261,7 @@ static HeadsetControl *ControlFrom(id item, NSString *where, HeadsetPlugin *plug
             }
             command.channel = write.channel;
             command.serviceUUID = write.serviceUUID;
+            command.framing = write.framing;
             command.controlIdentifier = write.controlIdentifier;
             command.controlValue = write.controlValue;
             if (!command.name.length) command.name = [NSString stringWithFormat:@"%@: %@", control.name, [control describeValue:write.controlValue]];
@@ -2299,12 +2420,14 @@ static NSString *ConditionJSON(HeadsetCondition *condition) {
         if (command.group.length) [text appendFormat:@"      \"group\": %@,\n", Quoted(command.group)];
         if (command.provides.length) [text appendFormat:@"      \"provides\": %@,\n", Quoted(command.provides)];
         [text appendFormat:@"      \"trigger\": \"%@\",\n", [HeadsetCommand nameOfTrigger:command.trigger]];
+        NSString *framing = command.framing ? [NSString stringWithFormat:@", \"framing\": %@", Quoted(command.framing)] : @"";
         if (command.channel) {
             // A plugin's channel goes with the service on it (a bare channel is refused when read)
-            [text appendFormat:@"      \"transport\": { \"type\": \"rfcomm\", \"service\": %@, \"channel\": %u },\n",
-                Quoted(command.serviceUUID.length ? command.serviceUUID : @"spp"), command.channel];
+            [text appendFormat:@"      \"transport\": { \"type\": \"rfcomm\", \"service\": %@, \"channel\": %u%@ },\n",
+                Quoted(command.serviceUUID.length ? command.serviceUUID : @"spp"), command.channel, framing];
         } else {
-            [text appendFormat:@"      \"transport\": { \"type\": \"rfcomm\", \"service\": %@ },\n", Quoted(command.serviceUUID.length ? command.serviceUUID : @"spp")];
+            [text appendFormat:@"      \"transport\": { \"type\": \"rfcomm\", \"service\": %@%@ },\n",
+                Quoted(command.serviceUUID.length ? command.serviceUUID : @"spp"), framing];
         }
         if (command.condition) [text appendFormat:@"      \"when\": %@,\n", ConditionJSON(command.condition)];
         NSMutableArray<NSString *> *steps = [NSMutableArray array];
@@ -2516,6 +2639,7 @@ static NSString *RemoteCloseDetail(uint8_t channel, double durationMs, int resul
     NSMutableArray<dispatch_block_t> *_sideCloseWaiters;
     // SDP over the air running on this link, or closing its PSM 1 channel
     id<HeadsetAirQuery> _airQuery;
+    HeadsetFramedChannel *_framed;
 }
 
 - (instancetype)initWithSession:(id<HeadsetCommandTransport>)session device:(NSUUID *)device address:(NSString *)address {
@@ -2538,6 +2662,34 @@ static NSString *RemoteCloseDetail(uint8_t channel, double durationMs, int resul
         };
     }
     return self;
+}
+
+- (HeadsetFramedChannel *)framedChannelFor:(NSString *)framing {
+    if (!framing) [self dropFraming];
+    if (!framing || !_socket) return nil;
+    if ([_framed.framing isEqualToString:framing]) return _framed;
+    [_framed invalidate];
+    __weak typeof(self) weakSelf = self;
+    uint8_t channel = _channel;
+    _framed = [[HeadsetFramedChannel alloc] initWithFraming:framing write:^BOOL(NSData *frame) {
+        typeof(self) strongSelf = weakSelf;
+        if (!strongSelf || strongSelf->_channel != channel || !strongSelf->_socket) return NO;
+        if (strongSelf->_socket.outMTU && frame.length > strongSelf->_socket.outMTU) return NO;
+        BBLog(@"→ RFCOMM %u: %@", channel, [HeadsetCommand hexFromData:frame]);
+        [HeadsetDiagnosticsLog.sharedLog recordFrame:frame direction:HeadsetTrafficSent address:strongSelf->_address
+                                                note:[NSString stringWithFormat:@"RFCOMM %u", channel]];
+        return [strongSelf->_socket send:frame];
+    }];
+    _framed.received = ^(NSData *payload) {
+        void (^received)(NSData *) = weakSelf.received;
+        if (received) received(payload);
+    };
+    return _framed;
+}
+
+- (void)dropFraming {
+    [_framed invalidate];
+    _framed = nil;
 }
 
 - (BOOL)hasOpenChannel {
@@ -2746,6 +2898,7 @@ static NSString *RemoteCloseDetail(uint8_t channel, double durationMs, int resul
         _socket.packetHandler = nil;
         [_socket close];
         _socket = nil;
+        [self dropFraming];
         _channel = 0;
         _service16 = 0;
         _openTicks = 0;
@@ -2786,6 +2939,10 @@ static NSString *RemoteCloseDetail(uint8_t channel, double durationMs, int resul
         typeof(self) strongSelf = weakSelf;
         if (!strongSelf) return;
         [HeadsetDiagnosticsLog.sharedLog recordFrame:data direction:HeadsetTrafficReceived address:strongSelf->_address note:[NSString stringWithFormat:@"RFCOMM %u", channel]];
+        if (strongSelf->_framed) {
+            [strongSelf->_framed take:data];
+            return;
+        }
         void (^received)(NSData *) = strongSelf.received;
         if (received) received(data);
     };
@@ -2804,6 +2961,7 @@ static NSString *RemoteCloseDetail(uint8_t channel, double durationMs, int resul
         BBLog(@"%@", detail);
         [HeadsetDiagnosticsLog.sharedLog recordNote:detail address:strongSelf->_address];
         strongSelf->_socket = nil;
+        [strongSelf dropFraming];
         strongSelf->_channel = 0;
         strongSelf->_service16 = 0;
         strongSelf->_openTicks = 0;
@@ -2874,6 +3032,7 @@ static NSString *RemoteCloseDetail(uint8_t channel, double durationMs, int resul
     _socket.packetHandler = nil;
     [_socket close];
     _socket = nil;
+    [self dropFraming];
     _channel = 0;
     _service16 = 0;
     _openTicks = 0;
@@ -2909,6 +3068,7 @@ static NSString *RemoteCloseDetail(uint8_t channel, double durationMs, int resul
     _socket.packetHandler = nil;
     [_socket close];
     _socket = nil;
+    [self dropFraming];
     _channel = 0;
     _service16 = 0;
     _openTicks = 0;
@@ -2990,6 +3150,9 @@ static NSString *RemoteCloseDetail(uint8_t channel, double durationMs, int resul
     NSData *_lastSent;
     NSData *_reply;
     NSMutableDictionary<NSString *, HeadsetCommandReport *> *_reports;
+    // With a framing: the payloads since the last send, each matched by itself from its first byte
+    NSMutableArray<NSData *> *_messages;
+    BOOL _expectingAck;
 }
 
 - (instancetype)initWithSession:(id<HeadsetCommandTransport>)session device:(NSUUID *)device address:(NSString *)address
@@ -3006,6 +3169,7 @@ static NSString *RemoteCloseDetail(uint8_t channel, double durationMs, int resul
         _outcomes = [NSMutableDictionary dictionary];
         _reports = [NSMutableDictionary dictionary];
         _received = [NSMutableData data];
+        _messages = [NSMutableArray array];
         _refused = [NSMutableDictionary dictionary];
     }
     return self;
@@ -3107,6 +3271,7 @@ static NSString *RemoteCloseDetail(uint8_t channel, double durationMs, int resul
     HeadsetCommand *command = _commands[_index];
     _stepGeneration++;
     _expecting = NO;
+    _expectingAck = NO;
     if (_wrote) _sent++;
     HeadsetFailureKind failure = outcome == HeadsetCommandOutcomeFailed || outcome == HeadsetCommandOutcomeNotRun ? _failure : HeadsetFailureNone;
     HeadsetCommandReport *report = [HeadsetCommandReport reportWithOutcome:outcome failure:failure detail:failure != HeadsetFailureNone ? _failureDetail : nil
@@ -3214,6 +3379,7 @@ static NSString *RemoteCloseDetail(uint8_t channel, double durationMs, int resul
     }
     if (_link.channel == channel && _link.socket) {
         if ([self refuseForbiddenService:_link.service16 channel:channel command:command]) return;
+        [_link framedChannelFor:command.framing];
         [self listen];
         [self runSteps];
         return;
@@ -3360,29 +3526,44 @@ static NSString *RemoteCloseDetail(uint8_t channel, double durationMs, int resul
     if ([self stopped] || _index >= _commands.count) return;
     NSString *detail = RemoteCloseDetail(channel, durationMs, result);
     BBLog(@"%@: %@", [self label:_commands[_index]], detail);
-    if (!_expecting) return;
+    if (!_expecting && !_expectingAck) return;
     [self failWith:HeadsetFailureChannelClosed detail:detail];
     [self stepsDone:NO];
 }
 
+// What came since the last send, when it matches pattern: with a framing the payload that does, otherwise all of it
+- (NSData *)answerMatching:(NSString *)pattern {
+    if (_index < _commands.count && _commands[_index].framing) {
+        for (NSData *message in _messages) {
+            if ([HeadsetCommandStep rangeOfPattern:pattern in:message].location == 0) return message;
+        }
+        return nil;
+    }
+    return [HeadsetCommandStep pattern:pattern matches:_received] ? [_received copy] : nil;
+}
+
 - (void)received:(NSData *)data {
     if ([self stopped]) return;
+    [_messages addObject:data];
+    if (_messages.count > kMessageLimit) [_messages removeObjectAtIndex:0];
     [_received appendData:data];
     if (_received.length > kReceivedLimit) [_received replaceBytesInRange:NSMakeRange(0, _received.length - kReceivedLimit) withBytes:NULL length:0];
     if (!_expecting || _index >= _commands.count) return;
     HeadsetCommandStep *step = _commands[_index].steps[_step];
-    if (step.nackPattern.length && [HeadsetCommandStep pattern:step.nackPattern matches:_received]) {
+    NSData *answer = nil;
+    if (step.nackPattern.length && (answer = [self answerMatching:step.nackPattern])) {
         BBLog(@"%@: the headphones refused (\"%@\")", [self label:_commands[_index]], step.nackPattern);
-        _reply = [_received copy];
+        _reply = answer;
         [self failWith:HeadsetFailureNack detail:[NSString stringWithFormat:@"the answer matched the refusal \"%@\"", step.nackPattern]];
         [self stepsDone:NO];
         return;
     }
-    if (![HeadsetCommandStep pattern:step.pattern matches:_received]) return;
+    answer = [self answerMatching:step.pattern];
+    if (!answer) return;
     _expecting = NO;
     _stepGeneration++;
     _matched = YES;
-    _reply = [_received copy];
+    _reply = answer;
     _step++;
     [self doStep];
 }
@@ -3393,6 +3574,7 @@ static NSString *RemoteCloseDetail(uint8_t channel, double durationMs, int resul
     _expecting = NO;
     _stepGeneration++;
     _received.length = 0;
+    [_messages removeAllObjects];
     [self doStep];
 }
 
@@ -3441,7 +3623,12 @@ static NSString *RemoteCloseDetail(uint8_t channel, double durationMs, int resul
             }
             [_link.rateLimiter takeAt:now];
             _received.length = 0;
+            [_messages removeAllObjects];
             _lastSent = payload;
+            if (command.framing) {
+                [self sendFramed:payload];
+                return;
+            }
             if (![_link.socket send:payload]) {
                 int code = errno;
                 uint8_t ch = _link.channel;
@@ -3465,15 +3652,17 @@ static NSString *RemoteCloseDetail(uint8_t channel, double durationMs, int resul
             }];
             return;
         } else {
-            if (step.nackPattern.length && [HeadsetCommandStep pattern:step.nackPattern matches:_received]) {
-                _reply = [_received copy];
+            NSData *answer = nil;
+            if (step.nackPattern.length && (answer = [self answerMatching:step.nackPattern])) {
+                _reply = answer;
                 [self failWith:HeadsetFailureNack detail:[NSString stringWithFormat:@"the answer matched the refusal \"%@\"", step.nackPattern]];
                 [self stepsDone:NO];
                 return;
             }
-            if ([HeadsetCommandStep pattern:step.pattern matches:_received]) {
+            answer = [self answerMatching:step.pattern];
+            if (answer) {
                 _matched = YES;
-                _reply = [_received copy];
+                _reply = answer;
                 _step++;
                 continue;
             }
@@ -3500,10 +3689,40 @@ static NSString *RemoteCloseDetail(uint8_t channel, double durationMs, int resul
     [self stepsDone:YES];
 }
 
+// The step is over once the headphones acknowledged the payload
+- (void)sendFramed:(NSData *)payload {
+    HeadsetCommand *command = _commands[_index];
+    BBLog(@"%@ → %@: %@", [self label:command], command.framing, [HeadsetCommand hexFromData:payload]);
+    NSUInteger generation = ++_stepGeneration;
+    uint8_t channel = _link.channel;
+    _expectingAck = YES;
+    __weak typeof(self) weakSelf = self;
+    [[_link framedChannelFor:command.framing] send:payload completion:^(BOOL delivered, BOOL writeFailed) {
+        typeof(self) strongSelf = weakSelf;
+        if (!strongSelf || [strongSelf stopped] || strongSelf->_stepGeneration != generation) return;
+        strongSelf->_expectingAck = NO;
+        strongSelf->_wrote = !writeFailed;
+        if (delivered) {
+            strongSelf->_step++;
+            [strongSelf doStep];
+            return;
+        }
+        if (writeFailed) {
+            [strongSelf->_link closeSocket];
+            [strongSelf->_link forgetChannel:channel];
+            [strongSelf failWith:HeadsetFailureWriteFailed detail:@"the channel did not take the frame"];
+        } else {
+            [strongSelf failWith:HeadsetFailureNoReply detail:@"the headphones did not acknowledge the frame"];
+        }
+        [strongSelf stepsDone:NO];
+    }];
+}
+
 - (void)stepsDone:(BOOL)ok {
     HeadsetCommand *command = _commands[_index];
     _stepGeneration++;
     _expecting = NO;
+    _expectingAck = NO;
     BOOL checked = NO;
     if (ok && command.success && !_leavesSuccessToOwner) {
         HeadsetState *state = _stateProvider ? _stateProvider() : nil;

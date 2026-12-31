@@ -716,5 +716,19 @@
   "VID": "VID",
   "Value could not be decoded from the reply.": "无法从回包中解码出数值。",
   "Value read from the reply does not match any option.": "从回包读取的值不匹配任何选项。",
-  "Value read from the reply is not in the value map.": "从回包读取的值不在数值映射表中。"
+  "Value read from the reply is not in the value map.": "从回包读取的值不在数值映射表中。",
+  "%@ Settings…": "%@设置…",
+  "Add Headphones…": "添加耳机…",
+  "Blue Bloom Settings…": "Blue Bloom 设置…",
+  "Collapsed": "已折叠",
+  "Expanded": "已展开",
+  "Hide controls": "隐藏控制项",
+  "More": "更多",
+  "Mute": "静音",
+  "Other Headphones": "其他耳机",
+  "Output": "输出",
+  "Show controls": "显示控制项",
+  "Sound": "声音",
+  "Turn On": "打开",
+  "Volume": "音量"
 }

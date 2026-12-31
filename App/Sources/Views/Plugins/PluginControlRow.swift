@@ -1,49 +1,106 @@
-// One control of a plugin in the menu's Controls card: its clean label (no leading icon, no trailing paperplane;
-// honesty stays in fill intensity, tooltip and VoiceOver), the control itself, and a quiet inline error line on failure.
+// One control of a plugin in the menu. Prominent ones look like the sections of the macOS Sound menu: a grey heading, then a
+// row per option with a check mark; the others are one compact row each (a switch, a pop-up, a slider). What is only there
+// under an option ("under") follows that option's row.
 //
 // What a control shows follows its state (HeadsetControls.h), never more than is known:
-//   confirmed   solid accent fill (or native switch for queryable toggles)
-//   unknown     unselected muted track ("—" for a number)
-//   assumed     soft accent tint (accent.opacity(0.16)) + accent text; clicking again resends
-//   pending     target immediately with a small spinner
+//   confirmed   check mark, or the switch in its position
+//   unknown     no check mark ("—" for a number)
+//   assumed     a dimmed check mark; clicking again resends
+//   pending     a small spinner in place of the check mark
 //   failed      back to what was known, with the reason below (gone after 12 s, or when the menu closes)
 //   unavailable dimmed and disabled, with one line of guidance above (HeadsetPluginControlsCard)
 import BlueBloomEngine
 import SwiftUI
 
-struct PluginControlRow: View {
-    let control: HeadsetControl
-    let state: HeadsetControlState
-    let isActionRunning: Bool
-    let actionResult: PluginActionResult?
+// What the rows of one card share
+struct PluginControlsContext {
+    let controls: [HeadsetControl]
+    let states: [String: HeadsetControlState]
+    let runningActions: Set<String>
+    let actionResults: [String: PluginActionResult]
     let actions: PluginControlsActions
 
+    func state(_ control: HeadsetControl) -> HeadsetControlState { states[control.key] ?? .unknown() }
+
+    // The target while writing, otherwise what is known (nothing while unknown)
+    func selected(_ control: HeadsetControl) -> String? {
+        let state = state(control)
+        if state.pending == .writing { return state.pendingTarget as? String }
+        return state.known == .unknown ? nil : state.value as? String
+    }
+
+    func mark(_ control: HeadsetControl, option: String) -> MenuCheckRow.Mark {
+        guard selected(control) == option else { return .none }
+        let state = state(control)
+        if state.pending == .writing { return .busy }
+        return state.known == .confirmed ? .checked : .unconfirmed
+    }
+
+    // Shown under this option of the control, now that it is chosen
+    func children(of control: HeadsetControl, option: String) -> [HeadsetControl] {
+        guard selected(control) == option else { return [] }
+        return controls.filter { $0.underControl == control.identifier && $0.underValue == option && Self.plugin($0) == Self.plugin(control) }
+    }
+
+    static func plugin(_ control: HeadsetControl) -> Substring { control.key.prefix { $0 != "/" } }
+}
+
+struct PluginControlRow: View {
+    let control: HeadsetControl
+    let context: PluginControlsContext
+    // A section of its own; otherwise one compact row
+    var section = false
+
+    private var state: HeadsetControlState { context.state(control) }
+    private var actions: PluginControlsActions { context.actions }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 0) {
             switch control.kind {
-            case .toggle:
-                HStack(spacing: 8) {
-                    PluginControlLabel(control: control, state: state)
-                    Spacer(minLength: 8)
-                    PluginToggleControl(control: control, state: state) { value in
-                        actions.setValue(value, control)
+            case .choice where section:
+                MenuHeading(Text(verbatim: control.name))
+                ForEach(control.options, id: \.value) { option in
+                    MenuCheckRow(label: option.label, icon: option.icon, mark: context.mark(control, option: option.value)) {
+                        actions.setValue(option.value, control)
                     }
+                    .help(tooltip)
+                    PluginNestedControls(controls: context.children(of: control, option: option.value), context: context)
+                }
+            case .toggle where section:
+                MenuHeading(Text(verbatim: control.name))
+                ForEach(control.options, id: \.value) { option in
+                    MenuCheckRow(label: PluginToggleControl.label(option), icon: option.icon.isEmpty ? control.icon : option.icon,
+                                 iconDimmed: option.value == "off",
+                                 mark: context.mark(control, option: option.value)) {
+                        actions.setValue(option.value, control)
+                    }
+                    .help(tooltip)
+                    PluginNestedControls(controls: context.children(of: control, option: option.value), context: context)
                 }
             case .choice:
-                PluginControlLabel(control: control, state: state)
-                PluginSegmentedControl(control: control, state: state) { value in
-                    actions.setValue(value, control)
+                compact {
+                    PluginChoiceMenu(control: control, selected: context.selected(control)) { actions.setValue($0, control) }
+                }
+                if let value = context.selected(control) {
+                    PluginNestedControls(controls: context.children(of: control, option: value), context: context)
+                }
+            case .toggle:
+                compact {
+                    PluginToggleControl(control: control, state: state) { actions.setValue($0, control) }
+                }
+                if let value = context.selected(control) {
+                    PluginNestedControls(controls: context.children(of: control, option: value), context: context)
                 }
             case .slider, .stepper:
-                PluginSliderControl(control: control, state: state) { value in
-                    actions.setValue(value, control)
-                }
+                PluginSliderControl(control: control, state: state) { actions.setValue($0, control) }
+                    .padding(.horizontal, MenuMetrics.gutter)
+                    .padding(.vertical, 3)
             case .action:
-                PluginActionButton(control: control, isRunning: isActionRunning, result: actionResult) {
-                    actions.runAction(control)
-                }
+                PluginActionButton(control: control, isRunning: context.runningActions.contains(control.key),
+                                   result: context.actionResults[control.key]) { actions.runAction(control) }
+                    .padding(.horizontal, MenuMetrics.gutter)
             @unknown default:
-                PluginControlLabel(control: control, state: state)
+                EmptyView()
             }
             if let failure {
                 PluginInlineErrorHint(
@@ -52,9 +109,23 @@ struct PluginControlRow: View {
                     retry: { retry() },
                     dismiss: { actions.clearError(control.key) }
                 )
+                .padding(.horizontal, MenuMetrics.gutter)
+                .padding(.vertical, 3)
             }
         }
         .accessibilityElement(children: .contain)
+    }
+
+    private var tooltip: Text { Text(verbatim: PluginText.stateTooltip(state, control: control) ?? "") }
+
+    private func compact<Content: View>(@ViewBuilder content: () -> Content) -> some View {
+        HStack(spacing: 8) {
+            PluginControlLabel(control: control, state: state)
+            Spacer(minLength: 8)
+            content()
+        }
+        .frame(minHeight: 26)
+        .padding(.horizontal, MenuMetrics.gutter)
     }
 
     // The failure shown under the control: a control's last error, or how an action's last run failed
@@ -63,7 +134,7 @@ struct PluginControlRow: View {
             return (error.kind, "\(control.key)@\(error.at)")
         }
         // Not run (the headphones away, no link for it) is as much a failure to the user who pressed it
-        if let result = actionResult, result.outcome == .failed || result.outcome == .notRun {
+        if let result = context.actionResults[control.key], result.outcome == .failed || result.outcome == .notRun {
             return (result.failure, "\(control.key)@\(result.date.timeIntervalSinceReferenceDate)")
         }
         return nil
@@ -79,6 +150,166 @@ struct PluginControlRow: View {
     }
 }
 
+// The controls under a chosen option: sliders of one group side by side (an equalizer), a lone slider between two symbols as
+// in the Sound menu, the rest as compact rows; set in to the option's label
+struct PluginNestedControls: View {
+    let controls: [HeadsetControl]
+    let context: PluginControlsContext
+
+    private var bands: [HeadsetControl] {
+        let grouped = controls.filter { $0.kind == .slider && !$0.group.isEmpty }
+        return grouped.count >= 3 ? grouped : []
+    }
+
+    var body: some View {
+        let bands = bands
+        if !controls.isEmpty {
+            VStack(alignment: .leading, spacing: 0) {
+                if !bands.isEmpty { PluginEqualizerBands(bands: bands, context: context) }
+                ForEach(controls.filter { control in !bands.contains { $0 === control } }, id: \.key) { control in
+                    Group {
+                        if control.kind == .slider {
+                            PluginSliderControl(control: control, state: context.state(control), symbols: true) { context.actions.setValue($0, control) }
+                                .padding(.trailing, MenuMetrics.gutter)
+                                .padding(.vertical, 4)
+                            if let error = context.state(control).error {
+                                PluginInlineErrorHint(reason: PluginText.reason(error.kind), id: "\(control.key)@\(error.at)",
+                                                      retry: { context.actions.retryControl(control) },
+                                                      dismiss: { context.actions.clearError(control.key) })
+                                    .padding(.trailing, MenuMetrics.gutter)
+                            }
+                        } else {
+                            PluginControlRow(control: control, context: context).padding(.leading, -MenuMetrics.gutter)
+                        }
+                    }
+                    .padding(.leading, MenuMetrics.iconStart)
+                }
+            }
+        }
+    }
+}
+
+// A pop-up with the options of a choice
+struct PluginChoiceMenu: View {
+    let control: HeadsetControl
+    let selected: String?
+    let onSelect: (String) -> Void
+
+    var body: some View {
+        Picker(selection: Binding(get: { selected }, set: { if let value = $0 { onSelect(value) } })) {
+            if selected == nil { Text(verbatim: "—").tag(String?.none) }
+            ForEach(control.options, id: \.value) { option in
+                Text(verbatim: option.label).tag(String?.some(option.value))
+            }
+        } label: {
+            Text(verbatim: control.name)
+        }
+        .labelsHidden()
+        .pickerStyle(.menu)
+        .buttonStyle(.borderless)
+        .controlSize(.small)
+        .fixedSize()
+    }
+}
+
+// Upright sliders next to each other, one per band, each with its value above and its frequency below
+struct PluginEqualizerBands: View {
+    let bands: [HeadsetControl]
+    let context: PluginControlsContext
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            HStack(alignment: .top, spacing: 0) {
+                ForEach(bands, id: \.key) { band in
+                    PluginEqualizerBand(control: band, state: context.state(band)) { context.actions.setValue($0, band) }
+                        .frame(maxWidth: .infinity)
+                }
+            }
+            if let failed = bands.first(where: { context.state($0).error != nil }), let error = context.state(failed).error {
+                PluginInlineErrorHint(reason: PluginText.reason(error.kind), id: "\(failed.key)@\(error.at)",
+                                      retry: { context.actions.retryControl(failed) }, dismiss: { context.actions.clearError(failed.key) })
+            }
+        }
+        .padding(.horizontal, MenuMetrics.gutter - 4)
+        .padding(.vertical, 4)
+    }
+}
+
+private struct PluginEqualizerBand: View {
+    let control: HeadsetControl
+    let state: HeadsetControlState
+    let onSetValue: (Any) -> Void
+    // Under the pointer, not sent yet
+    @State private var draft: Double?
+
+    private static let height: CGFloat = 84
+    private static let knob: CGFloat = 12
+
+    private var value: Double? {
+        if let draft { return draft }
+        if state.pending == .writing, let target = state.pendingTarget as? NSNumber { return target.doubleValue }
+        return state.known == .unknown ? nil : (state.value as? NSNumber)?.doubleValue
+    }
+
+    private var span: Double { max(control.maximum - control.minimum, 1) }
+
+    // "2.5 kHz" → "2.5k": ten of them share the menu's width
+    private var label: String {
+        control.name.replacingOccurrences(of: " kHz", with: "k").replacingOccurrences(of: " Hz", with: "")
+    }
+
+    var body: some View {
+        VStack(spacing: 4) {
+            Text(verbatim: value.map { $0 > 0 ? "+\(Int($0))" : "\(Int($0))" } ?? "—")
+                .font(.system(size: 9)).monospacedDigit().foregroundStyle(.secondary)
+            track
+            Text(verbatim: label).font(.system(size: 9)).foregroundStyle(.secondary)
+                .multilineTextAlignment(.center).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+        }
+        .accessibilityElement()
+        .accessibilityLabel(Text(verbatim: control.name))
+        .accessibilityValue(Text(verbatim: PluginText.stateDescription(state, control: control)))
+        .accessibilityAdjustableAction { direction in
+            let step = max(control.step, 1)
+            onSetValue(NSNumber(value: clamp((value ?? 0) + (direction == .increment ? step : -step))))
+        }
+    }
+
+    private var track: some View {
+        let travel = Self.height - Self.knob
+        let position = CGFloat(((value ?? 0) - control.minimum) / span)
+        let zero = CGFloat((clamp(0) - control.minimum) / span)
+        return ZStack(alignment: .bottom) {
+            Capsule().fill(Color.primary.opacity(0.12)).frame(width: 4)
+            // From 0 dB to the value
+            Capsule().fill(Color.accentColor)
+                .frame(width: 4, height: abs(position - zero) * travel)
+                .offset(y: -(min(position, zero) * travel + Self.knob / 2))
+            Circle().fill(.white).shadow(color: .black.opacity(0.25), radius: 1.5, y: 0.5)
+                .frame(width: Self.knob, height: Self.knob)
+                .offset(y: -position * travel)
+                .opacity(value == nil ? 0.4 : 1)
+        }
+        .frame(height: Self.height)
+        .frame(maxWidth: .infinity)
+        .contentShape(Rectangle())
+        .gesture(DragGesture(minimumDistance: 0)
+            .onChanged { drag in
+                draft = clamp(control.minimum + Double(1 - (drag.location.y - Self.knob / 2) / travel) * span)
+            }
+            .onEnded { _ in
+                if let draft { onSetValue(NSNumber(value: draft)) }
+                draft = nil
+            })
+    }
+
+    private func clamp(_ value: Double) -> Double {
+        let step = control.step > 0 ? control.step : 1
+        let stepped = control.minimum + ((value - control.minimum) / step).rounded() * step
+        return min(max(stepped, control.minimum), control.maximum)
+    }
+}
+
 // Clean control title with optional trailing figure and a mini spinner while writing or reading.
 // Leading icons and trailing paperplanes are omitted; honesty stays in tooltips and VoiceOver.
 struct PluginControlLabel: View {
@@ -89,10 +320,10 @@ struct PluginControlLabel: View {
     var body: some View {
         HStack(spacing: 5) {
             Text(verbatim: control.name)
-                .font(.system(size: 12))
+                .font(.system(size: 13))
                 .lineLimit(3)
                 .fixedSize(horizontal: false, vertical: true)
-            if state.pending != .none {
+            if state.pending == .writing {
                 ProgressView().controlSize(.mini).accessibilityHidden(true)
             }
             if let trailing {

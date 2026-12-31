@@ -716,5 +716,19 @@
   "VID": "VID",
   "Value could not be decoded from the reply.": "応答から値をデコードできませんでした。",
   "Value read from the reply does not match any option.": "応答から読み取った値がどの選択肢にも一致しません。",
-  "Value read from the reply is not in the value map.": "応答から読み取った値が値マップに含まれていません。"
+  "Value read from the reply is not in the value map.": "応答から読み取った値が値マップに含まれていません。",
+  "%@ Settings…": "%@の設定…",
+  "Add Headphones…": "ヘッドフォンを追加…",
+  "Blue Bloom Settings…": "Blue Bloomの設定…",
+  "Collapsed": "折りたたみ",
+  "Expanded": "展開",
+  "Hide controls": "コントロールを非表示",
+  "More": "その他",
+  "Mute": "消音",
+  "Other Headphones": "その他のヘッドフォン",
+  "Output": "出力",
+  "Show controls": "コントロールを表示",
+  "Sound": "サウンド",
+  "Turn On": "オンにする",
+  "Volume": "音量"
 }

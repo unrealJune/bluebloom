@@ -27,6 +27,7 @@ struct BluetoothDevice: Identifiable, Equatable {
         if lowered.contains("airpods max") { return "airpodsmax" }
         if lowered.contains("airpods pro") { return "airpodspro" }
         if lowered.contains("airpods") { return "airpods" }
+        if lowered.hasPrefix("wf-") || lowered.contains("earbuds") { return "earbuds" }
         if lowered.contains("beats") { return "beats.headphones" }
         switch minorClass {
         case UInt32(kBluetoothDeviceClassMinorAudioLoudspeaker), UInt32(kBluetoothDeviceClassMinorAudioHiFi): return "hifispeaker"

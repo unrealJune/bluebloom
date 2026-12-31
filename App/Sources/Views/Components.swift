@@ -73,13 +73,6 @@ enum Format {
         return String(localized: "\(number) kbps")
     }
 
-    // For laying out number and unit separately: split the unit out of the localized "%@ kbps" (Korean "990kbps", German "990 kbit/s")
-    static func kbpsParts(_ value: Double) -> (number: String, unit: String) {
-        let number = Int(value.rounded()).formatted()
-        let unit = kbps(value).replacingOccurrences(of: number, with: "").trimmingCharacters(in: .whitespaces)
-        return (number, unit)
-    }
-
     static func percent(_ value: Int) -> String {
         (Double(value) / 100).formatted(.percent.precision(.fractionLength(0)))
     }
@@ -165,30 +158,8 @@ struct Card<Content: View>: View {
         VStack(alignment: .leading, spacing: 10) { content }
             .padding(Self.padding)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.primary.opacity(0.05))
+            .background(Color.primary.opacity(0.06))
             .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Color.primary.opacity(0.06)))
-    }
-}
-
-struct StatusDot: View {
-    let color: Color
-    var pulsing = false
-    @State private var phase = false
-
-    var body: some View {
-        Circle()
-            .fill(color)
-            .frame(width: 7, height: 7)
-            .overlay {
-                if pulsing {
-                    Circle().stroke(color.opacity(0.5), lineWidth: 2)
-                        .scaleEffect(phase ? 2.2 : 1)
-                        .opacity(phase ? 0 : 1)
-                        .animation(.easeOut(duration: 1.4).repeatForever(autoreverses: false), value: phase)
-                        .onAppear { phase = true }
-                }
-            }
     }
 }
 
@@ -210,25 +181,23 @@ extension LabelStyle where Self == CompactLabelStyle {
 // Battery: in the card, an icon and percentage per item; compact (device list) shows only a battery icon drawn for the lowest level, with the values in the tooltip
 struct BatteryView: View {
     let levels: BatteryLevels
-    var compact = false
+    // The headphones' own
+    let symbol: String
 
     var body: some View {
         HStack(spacing: 8) {
-            if compact {
-                if let lowest = levels.lowest {
-                    Image(systemName: Self.symbol(lowest))
-                        .foregroundStyle(lowest <= 20 ? .red : .secondary)
-                        .help(Text(verbatim: details))
-                        .accessibilityLabel(Text(verbatim: details))
-                }
+            if let main = levels.main { item(main, symbol: symbol, help: "Battery") }
+            // Both earbuds in one figure while they are about even, as macOS shows AirPods
+            if let left = levels.left, let right = levels.right, abs(left - right) <= 5 {
+                item(min(left, right), symbol: symbol, help: "Battery")
             } else {
-                if let main = levels.main { item(main, symbol: Self.symbol(main), help: "Battery") }
-                if let left = levels.left { item(left, symbol: "airpod.left", help: "Left earbud") }
-                if let right = levels.right { item(right, symbol: "airpod.right", help: "Right earbud") }
-                if let level = levels.caseLevel { item(level, symbol: "airpods.chargingcase", help: "Charging case") }
+                if let left = levels.left { item(left, symbol: "l.circle.fill", help: "Left earbud") }
+                if let right = levels.right { item(right, symbol: "r.circle.fill", help: "Right earbud") }
             }
+            if let level = levels.caseLevel { item(level, symbol: symbol == "earbuds" ? "earbuds.case.fill" : "airpods.chargingcase.fill", help: "Charging case") }
         }
-        .font(.system(size: compact ? 10.5 : 11, weight: .medium))
+        .font(.system(size: 11))
+        .help(Text(verbatim: details))
         .fixedSize()
     }
 
@@ -248,16 +217,6 @@ struct BatteryView: View {
             .monospacedDigit()
             .foregroundStyle(percent <= 20 ? .red : .secondary)
             .help(Text(help))
-    }
-
-    static func symbol(_ percent: Int) -> String {
-        switch percent {
-        case ..<13: return "battery.0percent"
-        case ..<38: return "battery.25percent"
-        case ..<63: return "battery.50percent"
-        case ..<88: return "battery.75percent"
-        default: return "battery.100percent"
-        }
     }
 }
 
@@ -294,53 +253,6 @@ struct Sparkline: View {
                 .stroke(LinearGradient(colors: colors, startPoint: .leading, endPoint: .trailing), style: StrokeStyle(lineWidth: 1.6, lineJoin: .round))
             }
         }
-    }
-}
-
-struct SectionHeader<Trailing: View>: View {
-    let title: LocalizedStringKey
-    @ViewBuilder var trailing: Trailing
-
-    var body: some View {
-        HStack {
-            Text(title).font(.system(size: 11, weight: .semibold)).foregroundStyle(.secondary).textCase(.uppercase)
-            Spacer()
-            trailing
-        }
-        .padding(.horizontal, 4)
-    }
-}
-
-extension SectionHeader where Trailing == EmptyView {
-    init(_ title: LocalizedStringKey) {
-        self.title = title
-        self.trailing = EmptyView()
-    }
-}
-
-// A button row in the menu: icon + text, highlighted on hover
-struct MenuRowButton: View {
-    let title: LocalizedStringKey
-    let symbol: String
-    var shortcut: String?
-    let action: () -> Void
-    @State private var hovering = false
-
-    var body: some View {
-        Button(action: action) {
-            HStack(spacing: 8) {
-                Image(systemName: symbol).frame(width: 16).foregroundStyle(.secondary)
-                Text(title)
-                Spacer()
-                if let shortcut { Text(shortcut).foregroundStyle(.tertiary).font(.system(size: 11)) }
-            }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
-            .contentShape(Rectangle())
-            .background(RoundedRectangle(cornerRadius: 6, style: .continuous).fill(hovering ? Color.primary.opacity(0.08) : .clear))
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
     }
 }
 

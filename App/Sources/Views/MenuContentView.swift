@@ -1,70 +1,297 @@
-// Menu bar popover panel: title and master switch, items needing attention, now-playing card, device list, sound output, footer actions.
+// The menu bar panel, after the macOS Sound menu: volume, then every output with the headphones among them; what the current
+// headphones can do opens under their row. Setup steps, updates and the app's own rows are around that.
 import BlueBloomEngine
 import SwiftUI
 
 struct MenuContentView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.openSettings) private var openSettings
+    @Environment(\.openWindow) private var openWindow
 
-    private var showsCard: Bool { model.settings.enabled && model.activeDevice != nil }
+    @AppStorage(HeadphonesRow.expandedKey) private var showsControls = true
+
+    private var showsHeadphones: Bool { model.settings.enabled && model.activeDevice != nil }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 0) {
             header
+            VolumeRow()
             SetupCard()
-            if showsCard {
-                NowPlayingCard()
-                // Unified Controls card (plugin controls, button commands, and inline critical failure notice)
-                HeadsetPluginControlsSection()
-            }
-            DeviceList()
-            OutputRow()
+            MenuDivider(inset: MenuMetrics.gutter).padding(.top, 3)
+            outputs
             if let release = model.visibleUpdate {
-                UpdateBannerCard(release: release)
+                UpdateBannerCard(release: release).padding(.horizontal, MenuMetrics.gutter - 4).padding(.top, 8)
             } else if model.shouldShowStarPrompt {
-                StarPromptCard()
+                StarPromptCard().padding(.horizontal, MenuMetrics.gutter - 4).padding(.top, 8)
             }
-            Divider().padding(.horizontal, 4)
+            // The band under the current headphones ends the outputs by itself
+            if !(showsHeadphones && showsControls) { MenuDivider() }
             footer
         }
-        .padding(12)
-        .frame(width: 348)
+        .padding(.top, 13)
+        .padding(.bottom, 6)
+        .frame(width: MenuMetrics.width)
+        .task {
+            model.menuOpened()
+            // The volume keys and other apps change it too
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(400))
+                model.refreshVolume()
+            }
+        }
     }
 
     private var header: some View {
-        HStack(spacing: 10) {
-            BloomMark(size: 30)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(verbatim: "Blue Bloom").font(.system(size: 14, weight: .semibold))
-                // When the card is shown it already states the headphones, status and codec; only without the card (off, not authorized, no headphones chosen, etc.) is it explained here
-                if !showsCard {
-                    // French and German don't fit on one line ("Schließe die Einrichtung ab, um zu starten"); allow two lines
-                    Text(model.headline).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(2)
+        VStack(alignment: .leading, spacing: 2) {
+            HStack(spacing: 6) {
+                Text("Sound").font(.system(size: 13, weight: .bold))
+                Spacer(minLength: 8)
+                if showsHeadphones { CodecMenu() }
+            }
+            // With headphones chosen, their row says how they are; only without (off, not authorized, none chosen) is it explained here
+            if !showsHeadphones {
+                HStack(spacing: 8) {
+                    Text(model.headline).font(.system(size: 11)).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    if !model.settings.enabled {
+                        Button("Turn On") { model.setEnabled(true) }.glassButton().controlSize(.small)
+                    }
                 }
             }
-            Spacer()
-            Toggle(isOn: Binding(get: { model.settings.enabled }, set: { model.setEnabled($0) })) {
-                Text("Enable Blue Bloom")
+        }
+        .padding(.horizontal, MenuMetrics.gutter)
+    }
+
+    // MARK: Outputs
+
+    // Like the Sound menu, headphones that are not connected stay out of the way, except the current ones
+    private var listed: [BluetoothDevice] {
+        let all = model.devices.devices
+        guard model.activeDevice != nil else { return all }
+        // The current ones last: what opens under them then runs down to the footer
+        return all.filter { $0.isConnected && $0.address != model.settings.activeDevice } + all.filter { $0.address == model.settings.activeDevice }
+    }
+
+    private var others: [BluetoothDevice] {
+        let shown = Set(listed.map(\.address))
+        return model.devices.devices.filter { !shown.contains($0.address) }
+    }
+
+    // Room for the current headphones' controls: what the screen leaves besides the other rows; they scroll beyond that
+    private var controlsLimit: CGFloat {
+        let screen = NSScreen.main?.visibleFrame.height ?? 800
+        return max(screen - 200 - CGFloat(listed.count + model.outputs.count) * 33, 220)
+    }
+
+    private var outputs: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            MenuHeading(title: Text("Output")) { moreMenu }
+            ForEach(model.outputs) { output in
+                OutputRow(output: output)
             }
-            .toggleStyle(.switch)
-            .labelsHidden()
-            .controlSize(.small)
-            .help(Text("Turn Blue Bloom on or off. When off, macOS handles your headphones."))
+            if model.devices.devices.isEmpty {
+                Text("No paired Bluetooth headphones yet.")
+                    .font(.system(size: 12)).foregroundStyle(.secondary)
+                    .padding(.horizontal, MenuMetrics.gutter).padding(.vertical, 5)
+            }
+            ForEach(listed) { device in
+                HeadphonesRow(device: device, controlsLimit: controlsLimit)
+            }
         }
     }
 
+    // What the Sound menu has no place for: headphones that are not connected, pairing, the app itself
+    private var moreMenu: some View {
+        Menu {
+            if !others.isEmpty {
+                Section("Other Headphones") {
+                    ForEach(others) { device in
+                        Button { model.chooseHeadphones(device) } label: { Label(device.name, systemImage: device.symbol) }
+                    }
+                }
+            }
+            Button("Add Headphones…") {
+                NSApp.activate(ignoringOtherApps: true)
+                openWindow(id: "pairing")
+            }
+            Divider()
+            Toggle("Enable Blue Bloom", isOn: Binding(get: { model.settings.enabled }, set: { model.setEnabled($0) }))
+            Button("Quit Blue Bloom") { NSApp.terminate(nil) }
+        } label: {
+            Image(systemName: "ellipsis").foregroundStyle(.secondary)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .opacity(0.55)
+        .help(Text("More"))
+        .accessibilityLabel(Text("More"))
+        // Shortcuts of a closed menu don't work; ⌘Q does while the panel is open
+        .background {
+            Button("Quit Blue Bloom") { NSApp.terminate(nil) }.keyboardShortcut("q").buttonStyle(.plain).opacity(0).accessibilityHidden(true)
+        }
+    }
+
+    // MARK: Footer
+
     private var footer: some View {
-        VStack(spacing: 0) {
-            MenuRowButton(title: "Settings…", symbol: "gearshape", shortcut: "⌘,") {
+        VStack(alignment: .leading, spacing: 0) {
+            MenuTextRow(title: showsHeadphones ? Text("\(model.activeDevice?.name ?? "") Settings…") : Text("Blue Bloom Settings…")) {
+                if showsHeadphones { model.settingsTab = .devices }
                 NSApp.activate(ignoringOtherApps: true)
                 openSettings()
             }
-            MenuRowButton(title: "Quit Blue Bloom", symbol: "power", shortcut: "⌘Q") {
-                NSApp.terminate(nil)
-            }
-            .keyboardShortcut("q")
+            .keyboardShortcut(",")
+            MenuTextRow(title: Text("Sound Settings…")) { model.openSoundSettings() }
         }
+        .padding(.top, 4)
+    }
+}
+
+// The volume of the current output. Blue Bloom's own device passes it on to the headphones
+struct VolumeRow: View {
+    @Environment(AppModel.self) private var model
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Button { model.toggleOutputMute() } label: {
+                Image(systemName: model.outputMuted ? "speaker.slash.fill" : "speaker.fill")
+                    .font(.system(size: 12)).foregroundStyle(.secondary)
+                    .frame(width: 16, height: 18).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help(Text("Mute"))
+            .accessibilityLabel(Text("Mute"))
+            Slider(value: Binding(get: { model.outputMuted ? 0 : model.outputVolume ?? 0 }, set: { model.setOutputVolume($0) }), in: 0...1)
+                .labelsHidden()
+                .accessibilityLabel(Text("Volume"))
+            Image(systemName: "speaker.wave.3.fill").font(.system(size: 12)).foregroundStyle(.secondary).accessibilityHidden(true)
+        }
+        .disabled(model.outputVolume == nil)
+        .padding(.horizontal, MenuMetrics.gutter)
+        .padding(.top, 7)
+    }
+}
+
+// Speakers, displays and whatever else macOS plays to by itself
+struct OutputRow: View {
+    @Environment(AppModel.self) private var model
+    let output: SoundOutput
+
+    var body: some View {
+        let chosen = !model.blueBloomIsOutput && output.id == model.outputUID
+        Button { model.chooseOutput(output) } label: {
+            HStack(spacing: 8) {
+                MenuOutputIcon(symbol: output.symbol, chosen: chosen)
+                Text(verbatim: output.name).font(.system(size: 13)).lineLimit(1).truncationMode(.middle)
+            }
+        }
+        .buttonStyle(MenuRowStyle(height: 32))
+        .accessibilityAddTraits(chosen ? .isSelected : [])
+    }
+}
+
+// Headphones: name, battery or how the connection is; the current ones open to their controls
+struct HeadphonesRow: View {
+    @Environment(AppModel.self) private var model
+    let device: BluetoothDevice
+    let controlsLimit: CGFloat
+    static let expandedKey = "MenuShowsHeadphoneControls"
+    @AppStorage(expandedKey) private var expanded = true
+
+    var body: some View {
+        let current = model.settings.enabled && device.address == model.settings.activeDevice
+        VStack(alignment: .leading, spacing: 0) {
+            ZStack(alignment: .trailing) {
+                Button { model.chooseHeadphones(device) } label: {
+                    HStack(spacing: 8) {
+                        MenuOutputIcon(symbol: device.symbol, chosen: model.isOutput(device))
+                        VStack(alignment: .leading, spacing: 1) {
+                            // Truncated in the middle: names like "Someone's AirPods Pro #2 - Find My" differ only at the end
+                            Text(verbatim: device.name).font(.system(size: 13)).lineLimit(1).truncationMode(.middle)
+                                .help(Text(verbatim: device.name))
+                            subtitle(current: current)
+                        }
+                        Spacer(minLength: current ? 24 : 0)
+                    }
+                }
+                .buttonStyle(MenuRowStyle(height: 32))
+                .accessibilityAddTraits(model.isOutput(device) ? .isSelected : [])
+                if current {
+                    Button { expanded.toggle() } label: {
+                        MenuChevron(expanded: expanded).frame(width: 26, height: 26).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .padding(.trailing, MenuMetrics.gutter - 8)
+                    .help(expanded ? Text("Hide controls") : Text("Show controls"))
+                    .accessibilityLabel(expanded ? Text("Hide controls") : Text("Show controls"))
+                }
+            }
+            .contextMenu { DeviceMenu(address: device.address) }
+            if current, expanded {
+                CappedHeight(limit: controlsLimit) {
+                    ScrollView {
+                        HeadphonesDetail()
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                }
+                .background(MenuBand())
+                .padding(.top, 5)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func subtitle(current: Bool) -> some View {
+        if current {
+            if model.isConnected || model.status == .system, !model.inCallHandover, let levels = model.battery(for: device) {
+                BatteryView(levels: levels, symbol: device.symbol).help(Text(verbatim: model.statusHelp))
+            } else {
+                HStack(spacing: 5) {
+                    if !model.inCallHandover, model.status == .connecting || model.status == .waitingHeadset { ProgressView().controlSize(.mini) }
+                    Text(verbatim: model.statusText).lineLimit(1)
+                }
+                .font(.system(size: 11)).foregroundStyle(.secondary)
+                .help(Text(verbatim: model.statusHelp))
+            }
+        } else if device.isConnected, let levels = model.battery(for: device) {
+            BatteryView(levels: levels, symbol: device.symbol)
+        } else {
+            Text(model.devices.record(device.address).mode == .system ? "Handled by macOS" : device.isConnected ? "Connected" : "Not connected")
+                .font(.system(size: 11)).foregroundStyle(.secondary)
+        }
+    }
+}
+
+// The darker band behind the current headphones' controls
+private struct MenuBand: View {
+    @Environment(\.colorScheme) private var scheme
+
+    var body: some View { Color.black.opacity(scheme == .dark ? 0.2 : 0.05) }
+}
+
+// What opens under the current headphones: what to do when they are not playing, notices, their controls, the stream
+struct HeadphonesDetail: View {
+    @Environment(AppModel.self) private var model
+
+    private var streams: Bool { model.configuration != nil && model.isConnected }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            ConnectionNotices()
+            // How the stream does goes with the rest under "More"; without controls it is all there is
+            if model.menuControls.isEmpty {
+                HeadsetPluginControlsSection()
+                if model.menuShowsPlugins, streams { MenuDivider() }
+                if streams { StreamDetails() }
+            } else {
+                HeadsetPluginControlsSection(extra: streams ? AnyView(StreamDetails()) : nil)
+            }
+        }
+        .padding(.top, 9)
+        .padding(.bottom, 5)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
 
@@ -193,6 +420,8 @@ struct SetupCard: View {
                     }
                 }
             }
+            .padding(.horizontal, MenuMetrics.gutter - 4)
+            .padding(.top, 10)
         }
     }
 
@@ -263,73 +492,25 @@ struct SetupCard: View {
     }
 }
 
-// MARK: - Now playing
+// MARK: - Notices and the stream
 
-struct NowPlayingCard: View {
+// Why the current headphones are not playing and what to do about it, and what disturbs the stream
+struct ConnectionNotices: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        Card {
-            HStack(spacing: 10) {
-                ZStack {
-                    Circle().fill(Color.primary.opacity(0.07))
-                    Image(systemName: model.activeDevice?.symbol ?? "headphones").font(.system(size: 15))
+        let connected = model.configuration != nil && model.isConnected
+        let showsFallback = connected && model.fallbackCodec != nil && model.fallbackReason != .none
+        let showsVolume = connected && model.isStreaming && model.remoteControlBlocked && model.settings.volumeSync
+        let showsDropouts = connected && model.fixedRateDropouts
+        let showsWiFi24 = connected && model.wifiOn24GHz
+        let showsCoexistence = connected && model.showsCoexistenceNotice
+        if connectionHint != nil || model.canConnect || showsFallback || showsVolume || showsDropouts || showsWiFi24 || showsCoexistence {
+            VStack(alignment: .leading, spacing: 8) {
+                if let hint = connectionHint {
+                    Text(hint).font(.system(size: 11)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 }
-                .frame(width: 34, height: 34)
-                VStack(alignment: .leading, spacing: 2) {
-                    // Long names may take two lines and are truncated in the middle beyond that: names like "Someone's AirPods Pro #2 - Find My" differ only at the end and can't be told apart if the tail is cut
-                    Text(model.activeDevice?.name ?? "").font(.system(size: 13, weight: .semibold))
-                        .lineLimit(2).truncationMode(.middle).fixedSize(horizontal: false, vertical: true)
-                        .help(Text(verbatim: model.activeDevice?.name ?? ""))
-                    HStack(spacing: 5) {
-                        StatusDot(color: statusColor, pulsing: !model.inCallHandover && (model.status == .connecting || model.status == .waitingHeadset))
-                        Text(statusText).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
-                    }
-                    .help(Text(verbatim: statusHelp))
-                }
-                Spacer()
-                if let levels = model.activeBattery, levels.partCount == 1 {
-                    BatteryView(levels: levels)
-                }
-            }
-            // Separately reported left earbud, right earbud and charging case go on their own line so they don't crowd out the name and status
-            if let levels = model.activeBattery, levels.partCount > 1 {
-                BatteryView(levels: levels).padding(.leading, 44)
-            }
-            if let hint = connectionHint {
-                Label {
-                    Text(hint).fixedSize(horizontal: false, vertical: true)
-                } icon: {
-                    Image(systemName: "info.circle")
-                }
-                .labelStyle(.compact)
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-            }
-            if model.canConnect {
-                ConnectRow()
-            }
-            if let configuration = model.configuration, model.isConnected {
-                streamDetails(configuration)
-            } else {
-                CodecPicker()
-            }
-        }
-    }
-
-    // Stream details: spaced a bit from the headphone info above; the codec and format row (the whole row is a menu), notices, the bitrate figure, and the bitrate graph filling the card's bottom edge and sides as its base
-    @ViewBuilder
-    private func streamDetails(_ configuration: CodecConfiguration) -> some View {
-        let info = CodecInfo.of(configuration.codec)
-        let showsFallback = model.fallbackCodec != nil && model.fallbackReason != .none
-        let showsVolume = model.isStreaming && model.remoteControlBlocked && model.settings.volumeSync
-        let showsDropouts = model.fixedRateDropouts
-        let showsWiFi24 = model.wifiOn24GHz && model.isConnected
-        let showsCoexistence = model.showsCoexistenceNotice
-        VStack(alignment: .leading, spacing: 12) {
-            StreamFormatMenu(configuration: configuration)
-            // Notices are grouped, with tighter spacing inside the group
-            if showsFallback || showsVolume || showsDropouts || showsWiFi24 || showsCoexistence {
+                if model.canConnect { ConnectRow() }
                 VStack(alignment: .leading, spacing: 6) {
                     if showsFallback, let fallback = model.fallbackCodec {
                         Label {
@@ -372,24 +553,9 @@ struct NowPlayingCard: View {
                     }
                 }
             }
-            // Right of the bitrate figure: the virtual device's format (apps hand their audio to Blue Bloom in this format; the codec row above is the format streamed to the headphones).
-            // It doesn't fit after the status under the name, where "32-bit float" gets cut off
-            HStack(alignment: .firstTextBaseline) {
-                BitrateFigure(kbps: model.isStreaming ? model.liveKbps : nil)
-                Spacer()
-                if let deviceFormat {
-                    Text(verbatim: String(localized: "Device \(deviceFormat)"))
-                        .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
-                        .help(Text(verbatim: formatHelp.joined(separator: "\n")))
-                }
-            }
+            .padding(.horizontal, MenuMetrics.gutter)
+            if model.menuShowsPlugins || connected { MenuDivider() }
         }
-        .padding(.top, 6)
-        Sparkline(values: model.bitrateHistory, colors: info.colors)
-            .frame(height: 40)
-            .opacity(model.isStreaming ? 1 : 0.35)
-            .padding(.horizontal, -Card<EmptyView>.padding)
-            .padding(.bottom, -Card<EmptyView>.padding)
     }
 
     // Bluetooth LE mice and keyboards take the radio ahead of the headphones (GitHub issue #18). Shown only after the stream
@@ -430,56 +596,6 @@ struct NowPlayingCard: View {
         }
     }
 
-    private var deviceFormat: String? {
-        guard model.isStreaming, model.deviceRate > 0 else { return nil }
-        return Format.deviceFormat(rate: model.deviceRate, bits: model.deviceBitDepth, isFloat: model.deviceFloat)
-    }
-
-    // Format chain: source (when following the source and Apple Music is playing) → virtual output device, and why the two differ
-    private var formatHelp: [String] {
-        var lines: [String] = []
-        if model.settings.sampleRateMode == .followSource, model.sourceRate > 0, model.isStreaming {
-            let source = Format.audioFormat(rate: model.sourceRate, bits: model.sourceBitDepth)
-            lines.append(String(localized: "Source: \(source) (Apple Music)"))
-        }
-        if let deviceFormat { lines.append(String(localized: "Virtual output device: \(deviceFormat)")) }
-        if let note = model.resampleNote, model.isStreaming {
-            let codec = Format.codecName(model.configuration?.codec)
-            let source = Format.kHz(note.source)
-            let rate = Format.kHz(note.rate)
-            if model.settings.maxSampleRate > 0, note.source > model.settings.maxSampleRate {
-                lines.append(String(localized: "Limited by Maximum sample rate, so macOS resamples to \(rate)."))
-            } else {
-                lines.append(String(localized: "\(codec) doesn't support \(source), so macOS resamples to \(rate)."))
-            }
-        }
-        return lines
-    }
-
-    // Status tooltip: format chain and the playback delay reported by the headphones
-    private var statusHelp: String {
-        var lines = formatHelp
-        if model.isStreaming, model.headsetDelay > 0 {
-            lines.append(String(localized: "Playback delay reported by the headphones: \(Format.milliseconds(model.headsetDelay))"))
-        }
-        return lines.joined(separator: "\n")
-    }
-
-    private var statusText: String {
-        if model.inCallHandover { return String(localized: "In a call through macOS") }
-        switch model.status {
-        case .streaming: return String(localized: "Streaming")
-        case .idle: return String(localized: "Connected · paused while silent")
-        case .connecting: return String(localized: "Connecting…")
-        case .waitingHeadset: return String(localized: "Waiting for the headphones")
-        case .failed: return String(localized: "Couldn't connect")
-        case .busy: return String(localized: "In use by another device")
-        case .system: return String(localized: "Connected through macOS")
-        case .standby where model.activeDevice?.isConnected == true: return String(localized: "Connected through macOS")
-        default: return String(localized: "Not connected")
-        }
-    }
-
     // When it can't connect, explain why and what to do
     private var connectionHint: LocalizedStringKey? {
         if model.inCallHandover { return nil }
@@ -497,37 +613,86 @@ struct NowPlayingCard: View {
             return nil
         }
     }
+}
 
-    private var statusColor: Color {
-        // As connected through macOS, also while the session that hands them over still closes
-        if model.inCallHandover { return .blue }
-        switch model.status {
-        case .streaming: return .green
-        case .idle: return .mint
-        case .connecting, .waitingHeadset, .failed, .busy: return .orange
-        case .system: return .blue
-        case .standby where model.activeDevice?.isConnected == true: return .blue
-        default: return .gray
+// "Bitrate   943 kbps ›": opens to the last minute's graph and the format apps play in
+struct StreamDetails: View {
+    @Environment(AppModel.self) private var model
+    @AppStorage("MenuShowsBitrateGraph") private var expanded = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            MenuDisclosureRow(title: Text("Bitrate"), prominent: false, expanded: $expanded) {
+                Group {
+                    if model.isStreaming { Text(verbatim: Format.kbps(model.liveKbps)).monospacedDigit() } else { Text("Paused") }
+                }
+                .font(.system(size: 12)).foregroundStyle(.secondary)
+            }
+            if expanded {
+                Sparkline(values: model.bitrateHistory, colors: [.accentColor])
+                    .frame(height: 32)
+                    .opacity(model.isStreaming ? 1 : 0.35)
+                    .padding(.horizontal, MenuMetrics.gutter)
+                    .padding(.vertical, 4)
+                if let deviceFormat = model.deviceFormat {
+                    Text(verbatim: String(localized: "Device \(deviceFormat)"))
+                        .font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)
+                        .help(Text(verbatim: model.formatHelp.joined(separator: "\n")))
+                        .padding(.horizontal, MenuMetrics.gutter)
+                }
+            }
         }
     }
 }
 
-// Bitrate figure: large number, small dimmed unit; nil means paused
-struct BitrateFigure: View {
-    let kbps: Double?
+extension AppModel {
+    var deviceFormat: String? {
+        guard isStreaming, deviceRate > 0 else { return nil }
+        return Format.deviceFormat(rate: deviceRate, bits: deviceBitDepth, isFloat: deviceFloat)
+    }
 
-    var body: some View {
-        if let kbps {
-            let parts = Format.kbpsParts(kbps)
-            HStack(alignment: .firstTextBaseline, spacing: 4) {
-                Text(verbatim: parts.number)
-                    .font(.system(size: 22, weight: .semibold, design: .rounded))
-                    .monospacedDigit()
-                    .contentTransition(.numericText())
-                Text(verbatim: parts.unit).font(.system(size: 12, weight: .medium)).foregroundStyle(.secondary)
+    // Format chain: source (when following the source and Apple Music is playing) → virtual output device, and why the two differ
+    var formatHelp: [String] {
+        var lines: [String] = []
+        if settings.sampleRateMode == .followSource, sourceRate > 0, isStreaming {
+            let source = Format.audioFormat(rate: sourceRate, bits: sourceBitDepth)
+            lines.append(String(localized: "Source: \(source) (Apple Music)"))
+        }
+        if let deviceFormat { lines.append(String(localized: "Virtual output device: \(deviceFormat)")) }
+        if let note = resampleNote, isStreaming {
+            let codec = Format.codecName(configuration?.codec)
+            let source = Format.kHz(note.source)
+            let rate = Format.kHz(note.rate)
+            if settings.maxSampleRate > 0, note.source > settings.maxSampleRate {
+                lines.append(String(localized: "Limited by Maximum sample rate, so macOS resamples to \(rate)."))
+            } else {
+                lines.append(String(localized: "\(codec) doesn't support \(source), so macOS resamples to \(rate)."))
             }
-        } else {
-            Text("Paused").font(.system(size: 15, weight: .semibold, design: .rounded)).foregroundStyle(.secondary)
+        }
+        return lines
+    }
+
+    // Status tooltip: format chain and the playback delay reported by the headphones
+    var statusHelp: String {
+        var lines = formatHelp
+        if isStreaming, headsetDelay > 0 {
+            lines.append(String(localized: "Playback delay reported by the headphones: \(Format.milliseconds(headsetDelay))"))
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    var statusText: String {
+        if inCallHandover { return String(localized: "In a call through macOS") }
+        switch status {
+        case .streaming: return String(localized: "Streaming")
+        case .idle: return String(localized: "Connected · paused while silent")
+        case .connecting: return String(localized: "Connecting…")
+        case .waitingHeadset: return String(localized: "Waiting for the headphones")
+        case .failed: return String(localized: "Couldn't connect")
+        case .busy: return String(localized: "In use by another device")
+        case .system: return String(localized: "Connected through macOS")
+        case .standby where activeDevice?.isConnected == true: return String(localized: "Connected through macOS")
+        default: return String(localized: "Not connected")
         }
     }
 }
@@ -538,84 +703,50 @@ struct ConnectRow: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        HStack(spacing: 8) {
-            Spacer()
+        Group {
             if model.status == .standby || model.inCallHandover {
                 Button("Connect") { model.connectNow() }
-                    .controlSize(.small)
             } else {
                 Button("Retry Now") { model.connectNow() }
-                    .controlSize(.small)
             }
         }
+        .glassButton()
+        .controlSize(.small)
     }
 }
 
-// Which codec the current headphones use: automatic (best by priority) or a chosen one
-// The "Codec" row when not streaming: choose a codec for these headphones (while streaming, the codec badge menu replaces it)
-struct CodecPicker: View {
+// Right of the title, where the Sound menu says "Stereo": "LDAC · 96 kHz", a menu with the codecs these
+// headphones take and the current one's bitrates. Not streaming, the codec chosen for them
+struct CodecMenu: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
         if let address = model.settings.activeDevice {
-            let record = model.devices.record(address)
-            HStack(spacing: 6) {
-                Text("Codec").font(.system(size: 11)).foregroundStyle(.secondary)
-                Menu {
-                    CodecChoices(address: address)
-                } label: {
-                    Text(record.availablePreferredCodec.map { CodecInfo.of($0).name } ?? String(localized: "Automatic"))
-                }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
-                Spacer()
-            }
-            .font(.system(size: 11))
-        }
-    }
-}
-
-// The codec and format row while streaming: "[codec badge] 48 kHz · 24-bit · Adaptive ⌄"; the second half is one menu with "Codec" and "Bitrate" groups,
-// instead of separate pop-ups next to the badge and next to the bitrate
-struct StreamFormatMenu: View {
-    @Environment(AppModel.self) private var model
-    let configuration: CodecConfiguration
-
-    var body: some View {
-        let codec = configuration.codec
-        let format = Format.audioFormat(rate: configuration.sampleRate, bits: Int(configuration.bitsPerSample))
-        let summary = [format, bitrateSummary].compactMap { $0 }.joined(separator: " · ")
-        // The colored badge is display only; the menu uses the system borderless style (the system draws the arrow, same as the tier menu that worked before).
-        // On 2026-10-14 the badge was put into the menu label with .menuStyle(.button) + .buttonStyle(.plain) to keep its colors, and clicking options had no effect
-        // (no option change at all in the log); presumably the plain style propagated to the menu's items
-        HStack(spacing: 8) {
-            CodecBadge(codec: codec)
+            let configuration = model.isConnected ? model.configuration : nil
+            // The system's borderless style: with .plain, clicking the items had no effect (2026-10-14)
             Menu {
-                if let address = model.settings.activeDevice {
-                    CodecChoices(address: address)
-                }
-                BitrateChoices(codec: codec)
+                CodecChoices(address: address)
+                if let configuration { BitrateChoices(codec: configuration.codec) }
             } label: {
-                Text(verbatim: summary)
+                Text(verbatim: summary(configuration, address: address)).foregroundStyle(.secondary)
             }
             .menuStyle(.borderlessButton)
+            .menuIndicator(.hidden)
+            .font(.system(size: 13, weight: .medium))
             .fixedSize()
+            // The borderless style draws its label in the primary color whatever it is given
+            .opacity(0.55)
+            .help(Text(verbatim: ([configuration.map { Format.audioFormat(rate: $0.sampleRate, bits: Int($0.bitsPerSample)) }].compactMap { $0 }
+                                  + model.formatHelp).joined(separator: "\n")))
+            .accessibilityLabel(Text("Codec"))
         }
     }
 
-    // Short name of the bitrate tier ("Adaptive", "990 kbps", "XQ"); none for fixed-bitrate codecs
-    private var bitrateSummary: String? {
-        let settings = model.settings
-        let context = QualityContext(rate: configuration.sampleRate, maxKbps: model.activeRecord?.maxKbps[configuration.codec.rawValue] ?? 0)
-        if let codec = A2DPCodec.codec(id: configuration.codec), let preset = settings.preset(for: codec) {
-            return preset.shortTitle(context)
+    private func summary(_ configuration: CodecConfiguration?, address: String) -> String {
+        guard let configuration else {
+            return model.devices.record(address).availablePreferredCodec.map { CodecInfo.of($0).name } ?? String(localized: "Automatic")
         }
-        switch configuration.codec {
-        case .aac:
-            return settings.aacAdaptive ? String(localized: "Adaptive") : Format.kbps(Double(settings.aacBitrate > 0 ? settings.aacBitrate / 1000 : 320))
-        case .sbc: return settings.sbcAdaptive ? String(localized: "Adaptive") : settings.sbcXQ ? "XQ" : String(localized: "Standard")
-        default: return nil
-        }
+        return [Format.codecName(configuration.codec), Format.kHz(configuration.sampleRate)].joined(separator: " · ")
     }
 }
 
@@ -642,7 +773,7 @@ struct CodecChoices: View {
     }
 }
 
-// Bitrate options for the current codec (inside StreamFormatMenu): codecs that declare bitrate tiers list them by tier; AAC and SBC have their own settings; none for fixed-bitrate codecs
+// Bitrate options for the current codec (inside CodecMenu): codecs that declare bitrate tiers list them by tier; AAC and SBC have their own settings; none for fixed-bitrate codecs
 struct BitrateChoices: View {
     @Environment(AppModel.self) private var model
     let codec: CodecID
@@ -758,114 +889,6 @@ extension CodecPreset {
     }
 }
 
-// MARK: - Device list
-
-struct DeviceList: View {
-    @Environment(AppModel.self) private var model
-    @Environment(\.openWindow) private var openWindow
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            SectionHeader(title: "Headphones") {
-                Button {
-                    NSApp.activate(ignoringOtherApps: true)
-                    openWindow(id: "pairing")
-                } label: {
-                    Image(systemName: "plus")
-                }
-                .buttonStyle(.borderless)
-                .help(Text("Add headphones"))
-            }
-            if model.devices.devices.isEmpty {
-                Text("No paired Bluetooth headphones yet.")
-                    .font(.system(size: 12)).foregroundStyle(.secondary)
-                    .padding(.horizontal, 4).padding(.vertical, 6)
-            }
-            ForEach(model.devices.devices) { device in
-                DeviceRow(device: device)
-            }
-        }
-    }
-}
-
-struct DeviceRow: View {
-    @Environment(AppModel.self) private var model
-    let device: BluetoothDevice
-    @State private var hovering = false
-
-    var body: some View {
-        let record = model.devices.record(device.address)
-        let active = device.address == model.settings.activeDevice
-        Button {
-            model.activate(device)
-        } label: {
-            HStack(spacing: 10) {
-                Image(systemName: device.symbol)
-                    .font(.system(size: 14))
-                    .frame(width: 28, height: 28)
-                    .background(Circle().fill(active ? AnyShapeStyle(Color.accentColor.opacity(0.18)) : AnyShapeStyle(Color.primary.opacity(0.06))))
-                    .foregroundStyle(active ? Color.accentColor : .primary)
-                // The name gets width first, so the Spacer doesn't take half of it and truncate it to "WH-10…"
-                VStack(alignment: .leading, spacing: 3) {
-                    // Truncate in the middle (keeping distinguishing tails like "#2 - Find My"); hovering shows the full name
-                    Text(device.name).font(.system(size: 12, weight: active ? .semibold : .regular)).lineLimit(1).truncationMode(.middle)
-                        .help(Text(verbatim: device.name))
-                    // Badges for the codecs we can stream to these headphones; none (not detected yet, or none usable) shows the subtitle
-                    // instead, except in macOS mode, whose badge row still carries the macOS label
-                    let codecs = model.availableCodecs(for: record)
-                    if record.codecs.isEmpty || (codecs.isEmpty && record.mode != .system) {
-                        Text(subtitle(record: record, active: active)).font(.system(size: 10.5)).foregroundStyle(.secondary)
-                    } else {
-                        // Codec badges can't shrink; when they don't fit, show fewer from the low-priority end, otherwise the row widens the panel and shifts all content left
-                        ViewThatFits(in: .horizontal) {
-                            ForEach((0...codecs.count).reversed(), id: \.self) { count in
-                                badges(Array(codecs.prefix(count)), record: record, active: active)
-                            }
-                        }
-                    }
-                }
-                .layoutPriority(1)
-                Spacer(minLength: 0)
-                if device.isConnected, let levels = model.battery(for: device) {
-                    BatteryView(levels: levels, compact: true)
-                }
-                if active {
-                    Image(systemName: "checkmark").font(.system(size: 11, weight: .bold)).foregroundStyle(Color.accentColor)
-                }
-            }
-            .padding(.horizontal, 6)
-            .padding(.vertical, 5)
-            .contentShape(Rectangle())
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(hovering ? Color.primary.opacity(0.07) : .clear))
-        }
-        .buttonStyle(.plain)
-        .onHover { hovering = $0 }
-        .contextMenu { DeviceMenu(address: device.address) }
-    }
-
-    private func badges(_ codecs: [CodecID], record: DeviceRecord, active: Bool) -> some View {
-        HStack(spacing: 3) {
-            ForEach(codecs, id: \.self) { codec in
-                CodecBadge(codec: codec, compact: true, dimmed: !(active && model.configuration?.codec == codec))
-            }
-            if record.mode == .system {
-                Label("macOS", systemImage: "apple.logo")
-                    .labelStyle(.compact)
-                    .font(.system(size: 9.5, weight: .medium))
-                    .foregroundStyle(.secondary)
-                    .padding(.horizontal, 5).padding(.vertical, 1)
-                    .overlay(Capsule().strokeBorder(Color.secondary.opacity(0.4)))
-                    .help(Text("Handled by macOS"))
-            }
-        }
-    }
-
-    private func subtitle(record: DeviceRecord, active: Bool) -> String {
-        if record.mode == .system { return String(localized: "Handled by macOS") }
-        return device.isConnected ? String(localized: "Connected") : String(localized: "Not connected")
-    }
-}
-
 // Device context menu: connection mode, preferred codec, clear cache
 struct DeviceMenu: View {
     @Environment(AppModel.self) private var model
@@ -892,32 +915,5 @@ struct DeviceMenu: View {
         Divider()
         Button("Forget Detected Codecs") { model.devices.forgetCodecs(for: address) }
         Button("Bluetooth Settings…") { model.openBluetoothSettings() }
-    }
-}
-
-// MARK: - Sound output
-
-struct OutputRow: View {
-    @Environment(AppModel.self) private var model
-
-    // Nothing to say when the output is already Blue Bloom; only shown when it isn't, as a reminder with a switch button
-    var body: some View {
-        if model.driverState == .current, !model.blueBloomIsOutput {
-            HStack(spacing: 8) {
-                Image(systemName: model.blueBloomIsOutput ? "speaker.wave.2.fill" : "speaker.wave.2")
-                    .foregroundStyle(model.blueBloomIsOutput ? Color.accentColor : .secondary)
-                    .frame(width: 18)
-                VStack(alignment: .leading, spacing: 1) {
-                    Text("Sound Output").font(.system(size: 11)).foregroundStyle(.secondary)
-                    Text(model.outputName ?? "—").font(.system(size: 12)).lineLimit(1)
-                }
-                Spacer()
-                if !model.blueBloomIsOutput {
-                    Button("Use Blue Bloom") { model.useBlueBloomOutput() }
-                        .controlSize(.small)
-                }
-            }
-            .padding(.horizontal, 4)
-        }
     }
 }

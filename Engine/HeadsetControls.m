@@ -695,7 +695,12 @@ typedef NS_ENUM(NSInteger, OperationKind) {
     [_gathering removeObject:key];
     if (!target) return nil;
     NSString *problem = nil;
-    HeadsetCommand *command = [control writeCommandForValue:target error:&problem];
+    HeadsetCommand *command = [control writeCommandForValue:target controlBytes:^NSData *(NSString *identifier) {
+        NSString *otherKey = [NSString stringWithFormat:@"%@/%@", control.pluginIdentifier, identifier];
+        // A newer value that waits for its own write comes first, then what is known
+        id value = self->_slots[otherKey] ?: [self stateForControl:otherKey].value ?: self->_lastValues[otherKey];
+        return value ? [self->_byKey[otherKey] bytesForValue:value] : nil;
+    } error:&problem];
     if (!command) {
         HeadsetControlState *state = [self stateForControl:key];
         [self setState:[[state stateWithPending:HeadsetControlPendingNone target:nil since:0]
@@ -716,6 +721,7 @@ typedef NS_ENUM(NSInteger, OperationKind) {
             break;
         case OperationQuery:
             [self queried:operation.controlKey report:report automatic:operation.automatic];
+            if (report.outcome == HeadsetCommandOutcomeOK) [self shareReport:report ofQuery:command control:operation.controlKey];
             break;
         case OperationHook:
             if (command.controlIdentifier.length) {
@@ -734,6 +740,22 @@ typedef NS_ENUM(NSInteger, OperationKind) {
     if (_reportHandler && command) _reportHandler(command, report);
     if (operation.completion) operation.completion(report);
     [self schedulePump];
+}
+
+// One answer often carries several settings (every band of an equalizer): controls that wait to ask the same question take
+// their value from it too, instead of asking again
+- (void)shareReport:(HeadsetCommandReport *)report ofQuery:(HeadsetCommand *)command control:(NSString *)key {
+    NSString *pattern = _byKey[key].query.replyPattern;
+    for (HeadsetControlOperation *waiting in [_queue copy]) {
+        if (waiting.kind != OperationQuery || !waiting.automatic) continue;
+        HeadsetControl *control = _byKey[waiting.controlKey];
+        HeadsetCommand *same = control.queryCommand;
+        if (!same || ![control.query.replyPattern isEqualToString:pattern] || ![same sameActionAs:command]) continue;
+        // One that counts frames is a frame of its own each time
+        if (same.steps.firstObject.recipe.usesSequence) continue;
+        [_queue removeObject:waiting];
+        [self queried:waiting.controlKey report:report automatic:YES];
+    }
 }
 
 - (HeadsetControl *)controlOfCommand:(HeadsetCommand *)command {

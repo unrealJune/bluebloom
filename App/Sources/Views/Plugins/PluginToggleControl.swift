@@ -1,5 +1,5 @@
-// A toggle control: always rendered as an equal-height (22 pt) borderless [ Off | On ] track so state transitions
-// never morph geometry. Fill intensity distinguishes Unknown (unselected), Assumed (soft accent tint), Pending
+// A toggle control: a switch once the headphones said how it is set. Until then, and for one they can't be asked about, a
+// switch would claim a position nobody knows: a 22 pt [ Off | On ] track instead. Fill intensity distinguishes Unknown (unselected), Assumed (soft accent tint), Pending
 // (writing tint), and Confirmed (solid accent fill); clicking the chosen side while assumed resends it.
 import BlueBloomEngine
 import SwiftUI
@@ -15,7 +15,14 @@ struct PluginToggleControl: View {
 
     var body: some View {
         Group {
-            if let off, let on {
+            if let off, let on, state.known == .confirmed || (state.basis != .restored && control.canQuery && selected != nil) {
+                Toggle(isOn: Binding(get: { selected == on.value }, set: { onSetValue($0 ? on.value : off.value) })) {
+                    Text(verbatim: control.name)
+                }
+                .toggleStyle(.switch)
+                .controlSize(.mini)
+                .labelsHidden()
+            } else if let off, let on {
                 PluginSegments(
                     segments: [.init(value: off.value, label: Self.label(off)), .init(value: on.value, label: Self.label(on))],
                     selected: selected,
